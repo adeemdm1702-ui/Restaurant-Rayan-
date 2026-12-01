@@ -16,8 +16,12 @@ import {
 import {
   createDish,
   deleteDish,
+  deleteDishImageFromR2,
+  extractR2ImageKey,
+  isValidDishImageUrl,
   seedPermanentDishes,
   updateDish,
+  updateDishImageUrl,
   uploadDishImage,
 } from '../../services/restaurantApi';
 import type { Dish } from '../../types';
@@ -42,6 +46,9 @@ export function AdminDishesTab({ dishes }: AdminDishesTabProps) {
   const [category, setCategory] = useState<string>(DISH_CATEGORIES[0]);
   const [imageUrl, setImageUrl] = useState('');
   const [uploadingImage, setUploadingImage] = useState(false);
+  const [deletingImage, setDeletingImage] = useState(false);
+  const [uploadProgress, setUploadProgress] = useState<number | null>(null);
+  const [modalSuccess, setModalSuccess] = useState<string | null>(null);
   const [saving, setSaving] = useState(false);
 
   // Delete Confirmation Modal State
@@ -91,6 +98,8 @@ export function AdminDishesTab({ dishes }: AdminDishesTabProps) {
     setCategory(DISH_CATEGORIES[0]);
     setImageUrl('');
     setErrorMsg(null);
+    setModalSuccess(null);
+    setUploadProgress(null);
     setModalOpen(true);
   };
 
@@ -101,6 +110,8 @@ export function AdminDishesTab({ dishes }: AdminDishesTabProps) {
     setCategory(dish.category);
     setImageUrl(dish.imageUrl || '');
     setErrorMsg(null);
+    setModalSuccess(null);
+    setUploadProgress(null);
     setModalOpen(true);
   };
 
@@ -108,24 +119,65 @@ export function AdminDishesTab({ dishes }: AdminDishesTabProps) {
     const file = e.target.files?.[0];
     if (!file) return;
     setUploadingImage(true);
+    setUploadProgress(0);
     setErrorMsg(null);
+    setModalSuccess(null);
     try {
       const targetId = editingDish?.id ?? `new_${Date.now()}`;
-      const url = await uploadDishImage(targetId, file);
+      const url = await uploadDishImage(targetId, file, (pct) => {
+        setUploadProgress(pct);
+      });
       setImageUrl(url);
-      setFeedback('تم رفع صورة الطبق بنجاح.');
+
+      if (editingDish) {
+        await updateDishImageUrl(editingDish.id, url);
+        setModalSuccess(
+          'تم رفع الصورة وحفظها في قاعدة البيانات ومزامنتها مع قائمة اليوم بنجاح.'
+        );
+        setFeedback(`تم تحديث صورة طبق "${editingDish.name}" بنجاح.`);
+      } else {
+        setModalSuccess(
+          'تم رفع الصورة بنجاح. اضغط على «إضافة الطبق» لإتمام الحفظ.'
+        );
+      }
     } catch (err) {
       const raw = err instanceof Error ? err.message : '';
-      if (raw.includes('storage/unauthorized') || raw.includes('storage/')) {
-        setErrorMsg(
-          'تعذر الرفع إلى Firebase Storage. تأكد من تفعيل خدمة Storage وتطبيق ملف storage.rules في Firebase Console، أو أدخل رابط صورة HTTPS مباشرة.'
-        );
-      } else {
-        setErrorMsg(raw || 'تعذر رفع الصورة. يرجى المحاولة بصورة أخرى.');
-      }
+      setErrorMsg(
+        raw && !raw.startsWith('{')
+          ? raw
+          : 'تعذر رفع الصورة حالياً. يرجى المحاولة مجدداً أو لصق رابط صورة HTTPS مباشرة.'
+      );
     } finally {
       setUploadingImage(false);
+      setUploadProgress(null);
       e.target.value = '';
+    }
+  };
+
+  const handleDeleteR2Image = async () => {
+    if (!imageUrl || !extractR2ImageKey(imageUrl)) return;
+    setDeletingImage(true);
+    setErrorMsg(null);
+    setModalSuccess(null);
+    try {
+      await deleteDishImageFromR2(imageUrl);
+      setImageUrl('');
+      if (editingDish) {
+        await updateDishImageUrl(editingDish.id, '');
+        setModalSuccess('تم حذف الصورة من التخزين السحابي وتحديث الطبق بنجاح.');
+        setFeedback(`تم حذف صورة طبق "${editingDish.name}".`);
+      } else {
+        setModalSuccess('تم حذف الصورة من التخزين السحابي بنجاح.');
+      }
+    } catch (err) {
+      const raw = err instanceof Error ? err.message : '';
+      setErrorMsg(
+        raw && !raw.startsWith('{')
+          ? raw
+          : 'تعذر حذف الصورة من التخزين السحابي حالياً.'
+      );
+    } finally {
+      setDeletingImage(false);
     }
   };
 
@@ -368,8 +420,13 @@ export function AdminDishesTab({ dishes }: AdminDishesTabProps) {
 
             <form onSubmit={handleSaveDish} className="p-6 space-y-4">
               {errorMsg && (
-                <div className="p-3 rounded-lg bg-[#FDF2F2] border border-[#F3C6C6] text-xs text-[#9B1C1C]">
+                <div className="p-3 rounded-lg bg-[#FDF2F2] border border-[#F3C6C6] text-xs text-[#9B1C1C] leading-relaxed">
                   {errorMsg}
+                </div>
+              )}
+              {modalSuccess && (
+                <div className="p-3 rounded-lg bg-[#EDF7F1] border border-[#C0E2CE] text-xs text-[#1F6340] leading-relaxed">
+                  {modalSuccess}
                 </div>
               )}
 
@@ -447,12 +504,16 @@ export function AdminDishesTab({ dishes }: AdminDishesTabProps) {
                   <label className="inline-flex items-center gap-2 px-4 py-2 text-xs font-semibold border border-[#5C111D] text-[#5C111D] rounded-lg hover:bg-[#5C111D] hover:text-white transition-colors cursor-pointer">
                     <ImagePlus className="w-4 h-4" />
                     <span>
-                      {uploadingImage ? 'جاري رفع الصورة...' : 'رفع صورة من الجهاز'}
+                      {uploadingImage
+                        ? uploadProgress !== null && uploadProgress > 0
+                          ? `جاري رفع الصورة... ${uploadProgress}%`
+                          : 'جاري رفع الصورة...'
+                        : 'رفع صورة من الجهاز'}
                     </span>
                     <input
                       type="file"
-                      accept="image/*"
-                      disabled={uploadingImage}
+                      accept=".jpg,.jpeg,.png,.webp,image/jpeg,image/png,image/webp"
+                      disabled={uploadingImage || deletingImage}
                       onChange={handleFileUpload}
                       className="sr-only"
                     />
@@ -461,16 +522,49 @@ export function AdminDishesTab({ dishes }: AdminDishesTabProps) {
                   {imageUrl && (
                     <button
                       type="button"
-                      onClick={() => setImageUrl('')}
-                      className="text-xs text-[#9B1C1C] hover:underline cursor-pointer"
+                      disabled={uploadingImage || deletingImage}
+                      onClick={() => {
+                        setImageUrl('');
+                        setModalSuccess(null);
+                      }}
+                      className="text-xs text-[#685658] hover:text-[#231417] hover:underline cursor-pointer"
                     >
-                      إزالة الصورة
+                      إزالة الرابط
+                    </button>
+                  )}
+
+                  {imageUrl && extractR2ImageKey(imageUrl) && (
+                    <button
+                      type="button"
+                      disabled={uploadingImage || deletingImage}
+                      onClick={() => void handleDeleteR2Image()}
+                      className="text-xs text-[#9B1C1C] hover:underline cursor-pointer disabled:opacity-50"
+                    >
+                      {deletingImage ? 'جاري الحذف...' : 'حذف الصورة من R2'}
                     </button>
                   )}
                 </div>
 
+                {uploadingImage && uploadProgress !== null && (
+                  <div className="space-y-1">
+                    <div className="w-full h-2 bg-[#F3ECE4] rounded-full overflow-hidden">
+                      <div
+                        className="h-full bg-[#5C111D] transition-all duration-200"
+                        style={{ width: `${uploadProgress}%` }}
+                      />
+                    </div>
+                    <p className="text-[11px] text-[#685658] tabular-nums">
+                      تقدم الرفع: {uploadProgress}%
+                    </p>
+                  </div>
+                )}
+
+                <p className="text-[11px] text-[#685658]">
+                  الصيغ المدعومة: JPG وPNG وWebP · الحد الأقصى للحجم: 5 ميغابايت.
+                </p>
+
                 <input
-                  type="url"
+                  type="text"
                   dir="ltr"
                   value={imageUrl}
                   onChange={(e) => setImageUrl(e.target.value)}
@@ -478,7 +572,7 @@ export function AdminDishesTab({ dishes }: AdminDishesTabProps) {
                   className="w-full px-3.5 py-2 text-xs text-right bg-[#FBF8F4] border border-[#E5D9CC] rounded-lg focus:outline-none focus:border-[#5C111D]"
                 />
 
-                {imageUrl && imageUrl.startsWith('https://') && (
+                {imageUrl && isValidDishImageUrl(imageUrl) && (
                   <div className="rounded-lg overflow-hidden border border-[#E5D9CC]">
                     <DishImageFrame
                       imageUrl={imageUrl}

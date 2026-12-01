@@ -13,7 +13,6 @@ import {
   writeBatch,
   type Unsubscribe,
 } from 'firebase/firestore';
-import { getDownloadURL, ref, uploadBytes } from 'firebase/storage';
 import {
   ANNABA_MUNICIPALITIES,
   DELIVERY_FEE_DZD,
@@ -21,7 +20,7 @@ import {
   MAX_QTY_PER_ITEM,
   PERMANENT_DISHES_SEED,
 } from '../constants/restaurant';
-import { db, handleFirestoreError, OperationType, storage } from '../firebase';
+import { auth, db, handleFirestoreError, OperationType } from '../firebase';
 import type {
   CartItem,
   DailyMenu,
@@ -179,8 +178,8 @@ export async function createDish(input: {
   if (!Number.isInteger(cleanPrice) || cleanPrice < 50 || cleanPrice > 100000) {
     throw new Error('يرجى إدخال سعر صحيح بين 50 و 100,000 دج.');
   }
-  if (cleanImageUrl && !cleanImageUrl.startsWith('https://')) {
-    throw new Error('يجب أن يبدأ رابط الصورة بـ https://');
+  if (cleanImageUrl && !isValidDishImageUrl(cleanImageUrl)) {
+    throw new Error('يجب أن يكون رابط الصورة رابط https:// صالحاً.');
   }
 
   try {
@@ -198,6 +197,66 @@ export async function createDish(input: {
   } catch (error) {
     handleFirestoreError(error, OperationType.CREATE, `dishes/${dishId}`);
   }
+}
+
+async function syncDishInTodayMenuIfPresent(
+  dishId: string,
+  patch: Partial<Pick<DailyMenuItemSnapshot, 'name' | 'price' | 'category' | 'imageUrl'>>
+): Promise<void> {
+  try {
+    const todayKey = getAlgiersDateKey();
+    const menuRef = doc(db, 'dailyMenus', todayKey);
+    const snap = await getDoc(menuRef);
+    if (!snap.exists()) return;
+    const menu = snap.data() as DailyMenu;
+    const existingItem = menu.items?.[dishId];
+    if (!existingItem) return;
+
+    const updatedItems: Record<string, DailyMenuItemSnapshot> = {
+      ...menu.items,
+      [dishId]: {
+        ...existingItem,
+        ...patch,
+      },
+    };
+    await updateDoc(menuRef, {
+      items: updatedItems,
+      updatedAt: serverTimestamp(),
+    });
+  } catch (err) {
+    console.warn('Could not sync updated dish into today menu snapshot:', err);
+  }
+}
+
+const R2_IMAGE_PATH_REGEX = /^\/api\/images\/(dishes\/[a-zA-Z0-9_-]{1,128}\/[a-zA-Z0-9_.-]{1,128})$/;
+
+export function isValidDishImageUrl(url: string): boolean {
+  if (!url) return true;
+  if (url.startsWith('https://')) return true;
+  return R2_IMAGE_PATH_REGEX.test(url);
+}
+
+/**
+ * Extracts the Cloudflare R2 object key if the given imageUrl belongs to our Worker R2 API.
+ * Returns null for external/legacy URLs so old dish photos are never touched.
+ */
+export function extractR2ImageKey(imageUrl: string): string | null {
+  const trimmed = imageUrl.trim();
+  if (!trimmed) return null;
+
+  const directMatch = trimmed.match(R2_IMAGE_PATH_REGEX);
+  if (directMatch) return directMatch[1];
+
+  if (trimmed.startsWith('https://') || trimmed.startsWith('http://')) {
+    try {
+      const parsed = new URL(trimmed);
+      const pathMatch = parsed.pathname.match(R2_IMAGE_PATH_REGEX);
+      if (pathMatch) return pathMatch[1];
+    } catch {
+      return null;
+    }
+  }
+  return null;
 }
 
 export async function updateDish(
@@ -221,8 +280,8 @@ export async function updateDish(
   if (!Number.isInteger(cleanPrice) || cleanPrice < 50 || cleanPrice > 100000) {
     throw new Error('يرجى إدخال سعر صحيح بالدينار الجزائري.');
   }
-  if (cleanImageUrl && !cleanImageUrl.startsWith('https://')) {
-    throw new Error('يجب أن يبدأ رابط الصورة بـ https://');
+  if (cleanImageUrl && !isValidDishImageUrl(cleanImageUrl)) {
+    throw new Error('يجب أن يكون رابط الصورة رابط https:// صالحاً.');
   }
 
   try {
@@ -234,6 +293,32 @@ export async function updateDish(
       sortOrder: Math.max(0, Math.min(10000, Math.round(input.sortOrder))),
       updatedAt: serverTimestamp(),
     });
+    await syncDishInTodayMenuIfPresent(dishId, {
+      name: cleanName,
+      price: cleanPrice,
+      category: cleanCategory,
+      imageUrl: cleanImageUrl,
+    });
+  } catch (error) {
+    handleFirestoreError(error, OperationType.UPDATE, `dishes/${dishId}`);
+  }
+}
+
+export async function updateDishImageUrl(
+  dishId: string,
+  imageUrl: string
+): Promise<void> {
+  const cleanImageUrl = imageUrl.trim().slice(0, 2000);
+  if (cleanImageUrl && !isValidDishImageUrl(cleanImageUrl)) {
+    throw new Error('يجب أن يكون رابط الصورة رابط https:// صالحاً.');
+  }
+
+  try {
+    await updateDoc(doc(db, 'dishes', dishId), {
+      imageUrl: cleanImageUrl,
+      updatedAt: serverTimestamp(),
+    });
+    await syncDishInTodayMenuIfPresent(dishId, { imageUrl: cleanImageUrl });
   } catch (error) {
     handleFirestoreError(error, OperationType.UPDATE, `dishes/${dishId}`);
   }
@@ -247,53 +332,227 @@ export async function deleteDish(dishId: string): Promise<void> {
   }
 }
 
-async function compressImageFile(file: File): Promise<Blob> {
-  const bitmap = await createImageBitmap(file);
-  const maxWidth = 1200;
-  const scale = bitmap.width > maxWidth ? maxWidth / bitmap.width : 1;
-  const targetW = Math.max(1, Math.round(bitmap.width * scale));
-  const targetH = Math.max(1, Math.round(bitmap.height * scale));
+const ALLOWED_IMAGE_MIME_TYPES = new Set([
+  'image/jpeg',
+  'image/png',
+  'image/webp',
+]);
+const MAX_UPLOAD_BYTES = 5 * 1024 * 1024; // 5 MB
 
-  const canvas = document.createElement('canvas');
-  canvas.width = targetW;
-  canvas.height = targetH;
-  const ctx = canvas.getContext('2d');
-  if (!ctx) {
-    bitmap.close();
-    return file;
+async function compressImageFile(file: File): Promise<{ blob: Blob; filename: string }> {
+  const fallbackExt =
+    file.type === 'image/png' ? 'png' : file.type === 'image/webp' ? 'webp' : 'jpg';
+  const fallback = { blob: file, filename: `dish.${fallbackExt}` };
+
+  if (typeof createImageBitmap !== 'function') {
+    return fallback;
   }
-  ctx.drawImage(bitmap, 0, 0, targetW, targetH);
-  bitmap.close();
 
-  return await new Promise<Blob>((resolve) => {
-    canvas.toBlob(
-      (blob) => {
-        resolve(blob ?? file);
-      },
-      'image/webp',
-      0.86
+  let bitmap: ImageBitmap | null = null;
+  try {
+    bitmap = await createImageBitmap(file);
+    const maxWidth = 1200;
+    const scale = bitmap.width > maxWidth ? maxWidth / bitmap.width : 1;
+    const targetW = Math.max(1, Math.round(bitmap.width * scale));
+    const targetH = Math.max(1, Math.round(bitmap.height * scale));
+
+    const canvas = document.createElement('canvas');
+    canvas.width = targetW;
+    canvas.height = targetH;
+    const ctx = canvas.getContext('2d');
+    if (!ctx) {
+      return fallback;
+    }
+    ctx.drawImage(bitmap, 0, 0, targetW, targetH);
+
+    const encoded = await new Promise<Blob | null>((resolve) => {
+      try {
+        canvas.toBlob((blob) => resolve(blob), 'image/webp', 0.86);
+      } catch {
+        resolve(null);
+      }
+    });
+
+    if (
+      encoded &&
+      encoded.size > 0 &&
+      ALLOWED_IMAGE_MIME_TYPES.has(encoded.type) &&
+      (encoded.size <= file.size || file.size > MAX_UPLOAD_BYTES)
+    ) {
+      return { blob: encoded, filename: 'dish.webp' };
+    }
+    return fallback;
+  } catch {
+    return fallback;
+  } finally {
+    bitmap?.close();
+  }
+}
+
+/**
+ * Uploads a dish photo securely to Cloudflare R2 through the same-origin Worker API
+ * (/api/images/upload), authenticated via the admin's Firebase ID Token.
+ */
+export async function uploadDishImage(
+  dishId: string,
+  file: File,
+  onProgress?: (percent: number) => void
+): Promise<string> {
+  const currentUser = auth.currentUser;
+  if (!currentUser) {
+    throw new Error('يجب تسجيل الدخول بحساب المدير قبل رفع صور الأطباق.');
+  }
+
+  if (!file.type || !ALLOWED_IMAGE_MIME_TYPES.has(file.type)) {
+    throw new Error(
+      'صيغة الصورة غير مدعومة. الصيغ المسموحة فقط هي JPG وPNG وWebP.'
     );
+  }
+  if (file.size > 15 * 1024 * 1024) {
+    throw new Error(
+      'حجم ملف الصورة كبير جداً. يرجى اختيار صورة لا تتجاوز 5 ميغابايت.'
+    );
+  }
+
+  const { blob: preparedBlob, filename } = await compressImageFile(file);
+  if (preparedBlob.size <= 0) {
+    throw new Error('ملف الصورة فارغ أو تالف.');
+  }
+  if (preparedBlob.size > MAX_UPLOAD_BYTES) {
+    throw new Error(
+      'حجم الصورة يتجاوز الحد الأقصى المسموح به (5 ميغابايت). يرجى اختيار صورة أصغر.'
+    );
+  }
+
+  const idToken = await currentUser.getIdToken();
+  const safeDishId = dishId.replace(/[^a-zA-Z0-9_-]/g, '_').slice(0, 120);
+
+  const formData = new FormData();
+  formData.append('dishId', safeDishId);
+  formData.append('file', preparedBlob, filename);
+
+  return await new Promise<string>((resolve, reject) => {
+    const xhr = new XMLHttpRequest();
+    xhr.open('POST', '/api/images/upload', true);
+    xhr.timeout = 30000;
+    xhr.setRequestHeader('Authorization', `Bearer ${idToken}`);
+
+    xhr.upload.onprogress = (event) => {
+      if (event.lengthComputable && event.total > 0 && onProgress) {
+        const pct = Math.min(99, Math.round((event.loaded / event.total) * 100));
+        onProgress(pct);
+      }
+    };
+
+    xhr.onload = () => {
+      let parsed: { ok?: boolean; url?: string; error?: string } | null = null;
+      try {
+        parsed = JSON.parse(xhr.responseText) as {
+          ok?: boolean;
+          url?: string;
+          error?: string;
+        };
+      } catch {
+        parsed = null;
+      }
+
+      if (xhr.status >= 200 && xhr.status < 300 && parsed?.ok && parsed.url) {
+        onProgress?.(100);
+        resolve(parsed.url);
+        return;
+      }
+
+      if (parsed?.error) {
+        reject(new Error(parsed.error));
+        return;
+      }
+
+      if (xhr.status === 401 || xhr.status === 403) {
+        reject(
+          new Error('تم رفض رفع الصورة: يرجى التأكد من تسجيل الدخول بحساب المدير الموثّق.')
+        );
+        return;
+      }
+      if (xhr.status === 404) {
+        reject(
+          new Error(
+            'واجهة رفع الصور (/api/images/upload) غير مفعّلة في هذه البيئة. تأكد من نشر التحديث وربط R2 في Cloudflare Worker.'
+          )
+        );
+        return;
+      }
+      if (xhr.status === 413) {
+        reject(
+          new Error('حجم الصورة يتجاوز الحد الأقصى المسموح به (5 ميغابايت).')
+        );
+        return;
+      }
+      if (xhr.status === 415) {
+        reject(
+          new Error('صيغة الصورة غير مدعومة. الصيغ المسموحة فقط هي JPG وPNG وWebP.')
+        );
+        return;
+      }
+      if (xhr.status === 503) {
+        reject(
+          new Error(
+            'حاوية Cloudflare R2 غير مرتبطة بالـ Worker بعد. يرجى إتمام ربط DISH_IMAGES في لوحة Cloudflare.'
+          )
+        );
+        return;
+      }
+
+      reject(new Error('تعذر رفع الصورة حالياً. يرجى المحاولة مجدداً.'));
+    };
+
+    xhr.onerror = () => {
+      reject(
+        new Error('تعذر الاتصال بخادم رفع الصور. يرجى التحقق من اتصال الإنترنت والمحاولة مجدداً.')
+      );
+    };
+
+    xhr.ontimeout = () => {
+      reject(
+        new Error('انتهت مهلة رفع الصورة. يرجى المحاولة بصورة أصغر أو التحقق من الاتصال.')
+      );
+    };
+
+    xhr.send(formData);
   });
 }
 
-export async function uploadDishImage(dishId: string, file: File): Promise<string> {
-  if (!file.type.startsWith('image/')) {
-    throw new Error('يرجى اختيار ملف صورة صالح (JPG أو PNG أو WebP).');
-  }
-  if (file.size > 10 * 1024 * 1024) {
-    throw new Error('حجم الصورة كبير جداً. الحد الأقصى قبل الضغط هو 10 ميغابايت.');
+/**
+ * Explicitly deletes an R2-hosted dish image via the admin-authenticated Worker API.
+ * Ignores legacy/external URLs so existing non-R2 links are never affected.
+ */
+export async function deleteDishImageFromR2(imageUrl: string): Promise<boolean> {
+  const key = extractR2ImageKey(imageUrl);
+  if (!key) return false;
+
+  const currentUser = auth.currentUser;
+  if (!currentUser) {
+    throw new Error('يجب تسجيل الدخول بحساب المدير لحذف الصور من التخزين.');
   }
 
-  const compressed = await compressImageFile(file);
-  const ext = compressed.type === 'image/webp' ? 'webp' : 'jpg';
-  const filePath = `dishes/${dishId}/${Date.now()}.${ext}`;
-  const storageRef = ref(storage, filePath);
-
-  await uploadBytes(storageRef, compressed, {
-    contentType: compressed.type || 'image/jpeg',
-    cacheControl: 'public, max-age=31536000',
+  const idToken = await currentUser.getIdToken();
+  const res = await fetch(`/api/images/${key}`, {
+    method: 'DELETE',
+    headers: {
+      Authorization: `Bearer ${idToken}`,
+    },
   });
-  return await getDownloadURL(storageRef);
+
+  if (!res.ok) {
+    let errText = 'تعذر حذف الصورة من التخزين السحابي حالياً.';
+    try {
+      const data = (await res.json()) as { error?: string };
+      if (data?.error) errText = data.error;
+    } catch {
+      // keep default message
+    }
+    throw new Error(errText);
+  }
+  return true;
 }
 
 export async function saveDailyMenu(params: {

@@ -1,5 +1,5 @@
 import { UtensilsCrossed } from 'lucide-react';
-import { useState } from 'react';
+import { useEffect, useState } from 'react';
 import { RESTAURANT_ASSETS } from '../constants/restaurant';
 
 interface DishImageFrameProps {
@@ -21,7 +21,17 @@ export function DishImageFrame({
   aspectClass = 'aspect-[4/3]',
 }: DishImageFrameProps) {
   const [failed, setFailed] = useState(false);
-  const showRealPhoto = Boolean(imageUrl && imageUrl.startsWith('https://') && !failed);
+
+  useEffect(() => {
+    setFailed(false);
+  }, [imageUrl]);
+
+  const isAllowedUrl = Boolean(
+    imageUrl &&
+      (imageUrl.startsWith('https://') ||
+        imageUrl.startsWith('/api/images/dishes/'))
+  );
+  const showRealPhoto = isAllowedUrl && !failed;
 
   if (showRealPhoto) {
     return (

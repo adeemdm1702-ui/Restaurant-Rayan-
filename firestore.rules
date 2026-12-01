@@ -33,7 +33,7 @@ service cloud.firestore {
     }
 
     function isValidId(id) {
-      return id is string && id.size() >= 1 && id.size() <= 128 && id.matches('^[a-zA-Z0-9_\\-]+$');
+      return id is string && id.size() >= 1 && id.size() <= 128 && id.matches('^[a-zA-Z0-9_-]+$');
     }
 
     function isValidDateKey(dateKey) {
@@ -76,22 +76,22 @@ service cloud.firestore {
     // =========================================================================
 
     function isValidDish(data, dishId) {
-      return data.keys().hasAll(['id', 'name', 'price', 'category', 'imageUrl', 'sortOrder', 'createdAt', 'updatedAt']) &&
-        data.keys().hasOnly(['id', 'name', 'price', 'category', 'imageUrl', 'sortOrder', 'createdAt', 'updatedAt']) &&
+      let keys = ['id', 'name', 'price', 'category', 'imageUrl', 'sortOrder', 'createdAt', 'updatedAt'];
+      return data.size() == 8 && data.keys().hasOnly(keys) &&
         data.id is string && data.id == dishId &&
         data.name is string && data.name.size() >= 2 && data.name.size() <= 120 &&
         data.price is int && data.price >= 50 && data.price <= 100000 &&
         data.category is string && data.category.size() >= 2 && data.category.size() <= 80 &&
         data.imageUrl is string && data.imageUrl.size() <= 2000 &&
-        (data.imageUrl == '' || data.imageUrl.matches('^https://.*')) &&
+        (data.imageUrl == '' || data.imageUrl.matches('^https://.*') || data.imageUrl.matches('^/api/images/dishes/[a-zA-Z0-9_-]+/[a-zA-Z0-9_.-]+$')) &&
         data.sortOrder is int && data.sortOrder >= 0 && data.sortOrder <= 10000 &&
         data.createdAt is timestamp &&
         data.updatedAt is timestamp;
     }
 
     function isValidDailyMenu(data, dateKey) {
-      return data.keys().hasAll(['dateKey', 'published', 'dishIds', 'items', 'createdAt', 'updatedAt']) &&
-        data.keys().hasOnly(['dateKey', 'published', 'dishIds', 'items', 'createdAt', 'updatedAt']) &&
+      let keys = ['dateKey', 'published', 'dishIds', 'items', 'createdAt', 'updatedAt'];
+      return data.size() == 6 && data.keys().hasOnly(keys) &&
         data.dateKey is string && data.dateKey == dateKey &&
         data.published is bool &&
         data.dishIds is list && data.dishIds.size() <= 100 &&
@@ -101,83 +101,108 @@ service cloud.firestore {
         data.updatedAt is timestamp;
     }
 
-    function isValidOrderItemAt(items, idx, menuItems) {
-      return idx >= items.size() || (
-        items[idx] is map &&
-        items[idx].keys().hasAll(['dishId', 'name', 'unitPrice', 'quantity', 'lineTotal']) &&
-        items[idx].keys().hasOnly(['dishId', 'name', 'unitPrice', 'quantity', 'lineTotal']) &&
-        items[idx].dishId is string &&
-        items[idx].dishId.size() >= 1 && items[idx].dishId.size() <= 128 &&
-        items[idx].dishId in menuItems &&
-        menuItems[items[idx].dishId] is map &&
-        menuItems[items[idx].dishId].available == true &&
-        items[idx].name is string &&
-        items[idx].name == menuItems[items[idx].dishId].name &&
-        items[idx].unitPrice is int &&
-        items[idx].unitPrice == menuItems[items[idx].dishId].price &&
-        items[idx].quantity is int &&
-        items[idx].quantity >= 1 && items[idx].quantity <= 20 &&
-        items[idx].lineTotal is int &&
-        items[idx].lineTotal == items[idx].unitPrice * items[idx].quantity
-      );
-    }
-
-    function lineTotalAt(items, idx) {
-      return idx < items.size() ? items[idx].lineTotal : 0;
-    }
-
-    function computeOrderSubtotal(items) {
-      return lineTotalAt(items, 0) + lineTotalAt(items, 1) + lineTotalAt(items, 2) +
-        lineTotalAt(items, 3) + lineTotalAt(items, 4) + lineTotalAt(items, 5) +
-        lineTotalAt(items, 6) + lineTotalAt(items, 7) + lineTotalAt(items, 8) +
-        lineTotalAt(items, 9) + lineTotalAt(items, 10) + lineTotalAt(items, 11) +
-        lineTotalAt(items, 12) + lineTotalAt(items, 13) + lineTotalAt(items, 14);
+    function isValidOrderItem(item, menuItems, itemKeys) {
+      let m = menuItems[item.dishId];
+      return item is map &&
+        item.size() == 5 &&
+        item.keys().hasOnly(itemKeys) &&
+        item.dishId is string &&
+        item.dishId in menuItems &&
+        m is map &&
+        m.available == true &&
+        item.name == m.name &&
+        item.unitPrice is int &&
+        item.unitPrice == m.price &&
+        item.quantity is int &&
+        item.quantity >= 1 && item.quantity <= 20 &&
+        item.lineTotal == item.unitPrice * item.quantity;
     }
 
     function allOrderItemsValidAgainstMenu(items, menuItems) {
-      return items is list && items.size() >= 1 && items.size() <= 15 &&
-        isValidOrderItemAt(items, 0, menuItems) &&
-        isValidOrderItemAt(items, 1, menuItems) &&
-        isValidOrderItemAt(items, 2, menuItems) &&
-        isValidOrderItemAt(items, 3, menuItems) &&
-        isValidOrderItemAt(items, 4, menuItems) &&
-        isValidOrderItemAt(items, 5, menuItems) &&
-        isValidOrderItemAt(items, 6, menuItems) &&
-        isValidOrderItemAt(items, 7, menuItems) &&
-        isValidOrderItemAt(items, 8, menuItems) &&
-        isValidOrderItemAt(items, 9, menuItems) &&
-        isValidOrderItemAt(items, 10, menuItems) &&
-        isValidOrderItemAt(items, 11, menuItems) &&
-        isValidOrderItemAt(items, 12, menuItems) &&
-        isValidOrderItemAt(items, 13, menuItems) &&
-        isValidOrderItemAt(items, 14, menuItems);
+      let n = items.size();
+      let k = ['dishId', 'name', 'unitPrice', 'quantity', 'lineTotal'];
+      return n >= 1 && n <= 15 &&
+        isValidOrderItem(items[0], menuItems, k) &&
+        (n <= 1 || (
+          isValidOrderItem(items[1], menuItems, k) &&
+          (n <= 2 || (
+            isValidOrderItem(items[2], menuItems, k) &&
+            (n <= 3 || (
+              isValidOrderItem(items[3], menuItems, k) &&
+              (n <= 4 || (
+                isValidOrderItem(items[4], menuItems, k) &&
+                (n <= 5 || (
+                  isValidOrderItem(items[5], menuItems, k) &&
+                  (n <= 6 || (
+                    isValidOrderItem(items[6], menuItems, k) &&
+                    (n <= 7 || (
+                      isValidOrderItem(items[7], menuItems, k) &&
+                      (n <= 8 || (
+                        isValidOrderItem(items[8], menuItems, k) &&
+                        (n <= 9 || (
+                          isValidOrderItem(items[9], menuItems, k) &&
+                          (n <= 10 || (
+                            isValidOrderItem(items[10], menuItems, k) &&
+                            (n <= 11 || (
+                              isValidOrderItem(items[11], menuItems, k) &&
+                              (n <= 12 || (
+                                isValidOrderItem(items[12], menuItems, k) &&
+                                (n <= 13 || (
+                                  isValidOrderItem(items[13], menuItems, k) &&
+                                  (n <= 14 || isValidOrderItem(items[14], menuItems, k))
+                                ))
+                              ))
+                            ))
+                          ))
+                        ))
+                      ))
+                    ))
+                  ))
+                ))
+              ))
+            ))
+          ))
+        ));
+    }
+
+    function computeOrderSubtotal(items) {
+      let n = items.size();
+      return items[0].lineTotal +
+        (n <= 1 ? 0 : items[1].lineTotal +
+          (n <= 2 ? 0 : items[2].lineTotal +
+            (n <= 3 ? 0 : items[3].lineTotal +
+              (n <= 4 ? 0 : items[4].lineTotal +
+                (n <= 5 ? 0 : items[5].lineTotal +
+                  (n <= 6 ? 0 : items[6].lineTotal +
+                    (n <= 7 ? 0 : items[7].lineTotal +
+                      (n <= 8 ? 0 : items[8].lineTotal +
+                        (n <= 9 ? 0 : items[9].lineTotal +
+                          (n <= 10 ? 0 : items[10].lineTotal +
+                            (n <= 11 ? 0 : items[11].lineTotal +
+                              (n <= 12 ? 0 : items[12].lineTotal +
+                                (n <= 13 ? 0 : items[13].lineTotal +
+                                  (n <= 14 ? 0 : items[14].lineTotal))))))))))))));
     }
 
     function isValidOrderShape(data) {
-      return data.keys().hasAll([
-          'orderNumber', 'trackingKey', 'menuDate', 'customerName', 'phone',
-          'municipality', 'address', 'notes', 'items', 'subtotal',
-          'deliveryFee', 'total', 'paymentMethod', 'status', 'createdAt', 'updatedAt'
-        ]) &&
-        data.keys().hasOnly([
-          'orderNumber', 'trackingKey', 'menuDate', 'customerName', 'phone',
-          'municipality', 'address', 'notes', 'items', 'subtotal',
-          'deliveryFee', 'total', 'paymentMethod', 'status', 'createdAt', 'updatedAt'
-        ]) &&
-        data.orderNumber is string && data.orderNumber.size() >= 6 && data.orderNumber.size() <= 32 &&
-        data.orderNumber.matches('^RYN-[0-9]{6}-[0-9]{4}$') &&
+      let keys = [
+        'orderNumber', 'trackingKey', 'menuDate', 'customerName', 'phone',
+        'municipality', 'address', 'notes', 'items', 'subtotal',
+        'deliveryFee', 'total', 'paymentMethod', 'status', 'createdAt', 'updatedAt'
+      ];
+      return data.size() == 16 && data.keys().hasOnly(keys) &&
+        data.orderNumber is string && data.orderNumber.matches('^RYN-[0-9]{6}-[0-9]{4}$') &&
         isValidId(data.trackingKey) && data.trackingKey.size() >= 20 &&
         isValidDateKey(data.menuDate) &&
         data.customerName is string && data.customerName.size() >= 2 && data.customerName.size() <= 120 &&
-        data.phone is string && data.phone.size() >= 8 && data.phone.size() <= 20 &&
-        data.phone.matches('^[0-9+\\-\\s]{8,20}$') &&
+        data.phone is string && data.phone.matches('^[0-9+ -]{8,20}$') &&
         isValidMunicipality(data.municipality) &&
         data.address is string && data.address.size() >= 4 && data.address.size() <= 300 &&
         data.notes is string && data.notes.size() <= 500 &&
         data.items is list && data.items.size() >= 1 && data.items.size() <= 15 &&
         data.subtotal is int && data.subtotal > 0 && data.subtotal <= 5000000 &&
-        data.deliveryFee is int && data.deliveryFee == 300 &&
-        data.total is int && data.total == data.subtotal + 300 &&
+        data.deliveryFee == 300 &&
+        data.total == data.subtotal + 300 &&
         data.paymentMethod == 'cash_on_delivery' &&
         isValidOrderStatus(data.status) &&
         data.createdAt is timestamp &&
@@ -186,56 +211,77 @@ service cloud.firestore {
 
     function isValidOrderVerifiedAgainstMenu(data) {
       let menuPath = /databases/$(database)/documents/dailyMenus/$(data.menuDate);
-      let menuDoc = get(menuPath);
+      let menuData = get(menuPath).data;
       return data.menuDate == todayAlgiersDateKey() &&
         exists(menuPath) &&
-        menuDoc.data.published == true &&
-        allOrderItemsValidAgainstMenu(data.items, menuDoc.data.items) &&
-        data.subtotal == computeOrderSubtotal(data.items) &&
-        data.total == data.subtotal + 300;
+        menuData.published == true &&
+        allOrderItemsValidAgainstMenu(data.items, menuData.items) &&
+        data.subtotal == computeOrderSubtotal(data.items);
     }
 
-    function isValidTrackingItemAt(itemsSummary, idx) {
-      return idx >= itemsSummary.size() || (
-        itemsSummary[idx] is map &&
-        itemsSummary[idx].keys().hasAll(['name', 'quantity', 'lineTotal']) &&
-        itemsSummary[idx].keys().hasOnly(['name', 'quantity', 'lineTotal']) &&
-        itemsSummary[idx].name is string && itemsSummary[idx].name.size() >= 1 && itemsSummary[idx].name.size() <= 120 &&
-        itemsSummary[idx].quantity is int && itemsSummary[idx].quantity >= 1 && itemsSummary[idx].quantity <= 20 &&
-        itemsSummary[idx].lineTotal is int && itemsSummary[idx].lineTotal > 0 && itemsSummary[idx].lineTotal <= 2000000
-      );
+    function isValidTrackingItem(item, itemKeys) {
+      return item is map &&
+        item.size() == 3 &&
+        item.keys().hasOnly(itemKeys) &&
+        item.name is string && item.name.size() >= 1 && item.name.size() <= 120 &&
+        item.quantity is int && item.quantity >= 1 && item.quantity <= 20 &&
+        item.lineTotal is int && item.lineTotal > 0 && item.lineTotal <= 2000000;
     }
 
     function allTrackingItemsValid(itemsSummary) {
-      return itemsSummary is list && itemsSummary.size() >= 1 && itemsSummary.size() <= 15 &&
-        isValidTrackingItemAt(itemsSummary, 0) &&
-        isValidTrackingItemAt(itemsSummary, 1) &&
-        isValidTrackingItemAt(itemsSummary, 2) &&
-        isValidTrackingItemAt(itemsSummary, 3) &&
-        isValidTrackingItemAt(itemsSummary, 4) &&
-        isValidTrackingItemAt(itemsSummary, 5) &&
-        isValidTrackingItemAt(itemsSummary, 6) &&
-        isValidTrackingItemAt(itemsSummary, 7) &&
-        isValidTrackingItemAt(itemsSummary, 8) &&
-        isValidTrackingItemAt(itemsSummary, 9) &&
-        isValidTrackingItemAt(itemsSummary, 10) &&
-        isValidTrackingItemAt(itemsSummary, 11) &&
-        isValidTrackingItemAt(itemsSummary, 12) &&
-        isValidTrackingItemAt(itemsSummary, 13) &&
-        isValidTrackingItemAt(itemsSummary, 14);
+      let n = itemsSummary.size();
+      let k = ['name', 'quantity', 'lineTotal'];
+      return itemsSummary is list && n >= 1 && n <= 15 &&
+        isValidTrackingItem(itemsSummary[0], k) &&
+        (n <= 1 || (
+          isValidTrackingItem(itemsSummary[1], k) &&
+          (n <= 2 || (
+            isValidTrackingItem(itemsSummary[2], k) &&
+            (n <= 3 || (
+              isValidTrackingItem(itemsSummary[3], k) &&
+              (n <= 4 || (
+                isValidTrackingItem(itemsSummary[4], k) &&
+                (n <= 5 || (
+                  isValidTrackingItem(itemsSummary[5], k) &&
+                  (n <= 6 || (
+                    isValidTrackingItem(itemsSummary[6], k) &&
+                    (n <= 7 || (
+                      isValidTrackingItem(itemsSummary[7], k) &&
+                      (n <= 8 || (
+                        isValidTrackingItem(itemsSummary[8], k) &&
+                        (n <= 9 || (
+                          isValidTrackingItem(itemsSummary[9], k) &&
+                          (n <= 10 || (
+                            isValidTrackingItem(itemsSummary[10], k) &&
+                            (n <= 11 || (
+                              isValidTrackingItem(itemsSummary[11], k) &&
+                              (n <= 12 || (
+                                isValidTrackingItem(itemsSummary[12], k) &&
+                                (n <= 13 || (
+                                  isValidTrackingItem(itemsSummary[13], k) &&
+                                  (n <= 14 || isValidTrackingItem(itemsSummary[14], k))
+                                ))
+                              ))
+                            ))
+                          ))
+                        ))
+                      ))
+                    ))
+                  ))
+                ))
+              ))
+            ))
+          ))
+        ));
     }
 
     function isValidOrderTrackingShape(data) {
-      return data.keys().hasAll([
-          'orderId', 'orderNumber', 'status', 'municipality', 'itemCount',
-          'itemsSummary', 'subtotal', 'deliveryFee', 'total', 'paymentMethod',
-          'createdAt', 'updatedAt'
-        ]) &&
-        data.keys().hasOnly([
-          'orderId', 'orderNumber', 'status', 'municipality', 'itemCount',
-          'itemsSummary', 'subtotal', 'deliveryFee', 'total', 'paymentMethod',
-          'createdAt', 'updatedAt'
-        ]) &&
+      let keys = [
+        'orderId', 'orderNumber', 'status', 'municipality', 'itemCount',
+        'itemsSummary', 'subtotal', 'deliveryFee', 'total', 'paymentMethod',
+        'createdAt', 'updatedAt'
+      ];
+      return data.size() == 12 && data.keys().hasOnly(keys) &&
         isValidId(data.orderId) &&
         data.orderNumber is string && data.orderNumber.matches('^RYN-[0-9]{6}-[0-9]{4}$') &&
         isValidOrderStatus(data.status) &&
@@ -248,6 +294,18 @@ service cloud.firestore {
         data.paymentMethod == 'cash_on_delivery' &&
         data.createdAt is timestamp &&
         data.updatedAt is timestamp;
+    }
+
+    function matchesCreatedOrder(trackingData, trackingKey) {
+      let orderPath = /databases/$(database)/documents/orders/$(trackingData.orderId);
+      let ord = getAfter(orderPath).data;
+      return existsAfter(orderPath) &&
+        ord.trackingKey == trackingKey &&
+        ord.orderNumber == trackingData.orderNumber &&
+        ord.municipality == trackingData.municipality &&
+        ord.subtotal == trackingData.subtotal &&
+        ord.total == trackingData.total &&
+        ord.items.size() == trackingData.itemsSummary.size();
     }
 
     // =========================================================================
@@ -322,12 +380,7 @@ service cloud.firestore {
         incoming().status == 'pending' &&
         incoming().createdAt == request.time &&
         incoming().updatedAt == request.time &&
-        existsAfter(/databases/$(database)/documents/orders/$(incoming().orderId)) &&
-        getAfter(/databases/$(database)/documents/orders/$(incoming().orderId)).data.trackingKey == trackingKey &&
-        getAfter(/databases/$(database)/documents/orders/$(incoming().orderId)).data.orderNumber == incoming().orderNumber &&
-        getAfter(/databases/$(database)/documents/orders/$(incoming().orderId)).data.municipality == incoming().municipality &&
-        getAfter(/databases/$(database)/documents/orders/$(incoming().orderId)).data.subtotal == incoming().subtotal &&
-        getAfter(/databases/$(database)/documents/orders/$(incoming().orderId)).data.total == incoming().total;
+        matchesCreatedOrder(incoming(), trackingKey);
 
       allow update: if isAdmin() && isValidId(trackingKey) &&
         isValidOrderTrackingShape(incoming()) &&

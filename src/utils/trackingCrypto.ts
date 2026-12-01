@@ -2,7 +2,10 @@
  * Normalizes an Algerian phone number so tracking lookup matches regardless of spaces, dots, or +213 prefix.
  */
 export function normalizePhone(rawPhone: string): string {
-  const digits = rawPhone.replace(/\D/g, '');
+  const ascii = rawPhone
+    .replace(/[٠-٩]/g, (d) => String(d.charCodeAt(0) - 0x0660))
+    .replace(/[۰-۹]/g, (d) => String(d.charCodeAt(0) - 0x06f0));
+  const digits = ascii.replace(/\D/g, '');
   if (digits.startsWith('213') && digits.length === 12) {
     return '0' + digits.slice(3);
   }
