@@ -17,7 +17,9 @@ service cloud.firestore {
 
     function isAdmin() {
       return isSignedIn() && (
-        (request.auth.token.email == 'adeemdm1702@gmail.com' && request.auth.token.email_verified == true) ||
+        (request.auth.token.email is string &&
+          request.auth.token.email.lower() == 'adeemdm1702@gmail.com' &&
+          request.auth.token.email_verified == true) ||
         exists(/databases/$(database)/documents/admins/$(request.auth.uid))
       );
     }
@@ -336,9 +338,9 @@ service cloud.firestore {
       allow delete: if false;
     }
 
-    // 5. Admins Registry (Admin Read Only, No Client Escalation)
+    // 5. Admins Registry (Own-UID Check & Admin Read Only, No Client Escalation)
     match /admins/{uid} {
-      allow get: if isAdmin() && isValidId(uid);
+      allow get: if isSignedIn() && isValidId(uid) && (request.auth.uid == uid || isAdmin());
       allow list: if isAdmin();
       allow write: if false;
     }
