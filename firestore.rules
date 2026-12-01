@@ -71,6 +71,18 @@ service cloud.firestore {
       return s is string && s in ['pending', 'confirmed', 'shipped', 'delivered', 'cancelled'];
     }
 
+    function isValidPricingStatus(s) {
+      return s is string && s in ['priced', 'pending_price'];
+    }
+
+    function isValidSandwichIdentity(dishId, name, sandwichType) {
+      return (dishId == 'sandwich_escalope' && sandwichType == 'سكالوب' && name == 'سندويتش - سكالوب') ||
+        (dishId == 'sandwich_kebda' && sandwichType == 'كبدة' && name == 'سندويتش - كبدة') ||
+        (dishId == 'sandwich_marine' && sandwichType == 'ماريني' && name == 'سندويتش - ماريني') ||
+        (dishId == 'sandwich_merguez' && sandwichType == 'مرقاز' && name == 'سندويتش - مرقاز') ||
+        (dishId == 'sandwich_frite_omelette' && sandwichType == 'فريت أوملات' && name == 'سندويتش - فريت أوملات');
+    }
+
     // =========================================================================
     // Entity Validation Blueprints (Anti-Update-Gap)
     // =========================================================================
@@ -89,6 +101,16 @@ service cloud.firestore {
         data.updatedAt is timestamp;
     }
 
+    function isValidSandwichSettings(data) {
+      return data.size() == 2 && data.keys().hasOnly(['imageUrl', 'updatedAt']) &&
+        data.imageUrl is string && data.imageUrl.size() <= 2000 &&
+        (data.imageUrl == '' ||
+          data.imageUrl.matches('^https://.*') ||
+          data.imageUrl.matches('^/api/images/dishes/[a-zA-Z0-9_-]+/[a-zA-Z0-9_.-]+$') ||
+          data.imageUrl.matches('^/assets/aistudio/[a-zA-Z0-9_.-]+$')) &&
+        data.updatedAt is timestamp;
+    }
+
     function isValidDailyMenu(data, dateKey) {
       let keys = ['dateKey', 'published', 'dishIds', 'items', 'createdAt', 'updatedAt'];
       return data.size() == 6 && data.keys().hasOnly(keys) &&
@@ -101,55 +123,68 @@ service cloud.firestore {
         data.updatedAt is timestamp;
     }
 
-    function isValidOrderItem(item, menuItems, itemKeys) {
-      let m = menuItems[item.dishId];
+    // Customer create item check: regular dish MUST match today's published menu;
+    // sandwich MUST match the 5 allowed sandwich types with unitPrice == null & pricePending == true.
+    function isValidCustomerOrderItem(item, menuItems, regularKeys, sandwichKeys) {
       return item is map &&
-        item.size() == 5 &&
-        item.keys().hasOnly(itemKeys) &&
-        item.dishId is string &&
-        item.dishId in menuItems &&
-        m is map &&
-        m.available == true &&
-        item.name == m.name &&
-        item.unitPrice is int &&
-        item.unitPrice == m.price &&
-        item.quantity is int &&
-        item.quantity >= 1 && item.quantity <= 20 &&
-        item.lineTotal == item.unitPrice * item.quantity;
+        item.quantity is int && item.quantity >= 1 && item.quantity <= 20 &&
+        (
+          (
+            item.size() == 5 &&
+            item.keys().hasOnly(regularKeys) &&
+            item.dishId is string &&
+            item.dishId in menuItems &&
+            menuItems[item.dishId].available == true &&
+            item.name == menuItems[item.dishId].name &&
+            item.unitPrice is int &&
+            item.unitPrice == menuItems[item.dishId].price &&
+            item.lineTotal == item.unitPrice * item.quantity
+          ) ||
+          (
+            item.size() == 8 &&
+            item.keys().hasOnly(sandwichKeys) &&
+            item.isSandwich == true &&
+            item.pricePending == true &&
+            item.unitPrice == null &&
+            item.lineTotal == null &&
+            isValidSandwichIdentity(item.dishId, item.name, item.sandwichType)
+          )
+        );
     }
 
-    function allOrderItemsValidAgainstMenu(items, menuItems) {
+    function allCustomerOrderItemsValid(items, menuItems) {
       let n = items.size();
-      let k = ['dishId', 'name', 'unitPrice', 'quantity', 'lineTotal'];
+      let rk = ['dishId', 'name', 'unitPrice', 'quantity', 'lineTotal'];
+      let sk = ['dishId', 'name', 'unitPrice', 'quantity', 'lineTotal', 'isSandwich', 'sandwichType', 'pricePending'];
       return n >= 1 && n <= 15 &&
-        isValidOrderItem(items[0], menuItems, k) &&
+        isValidCustomerOrderItem(items[0], menuItems, rk, sk) &&
         (n <= 1 || (
-          isValidOrderItem(items[1], menuItems, k) &&
+          isValidCustomerOrderItem(items[1], menuItems, rk, sk) &&
           (n <= 2 || (
-            isValidOrderItem(items[2], menuItems, k) &&
+            isValidCustomerOrderItem(items[2], menuItems, rk, sk) &&
             (n <= 3 || (
-              isValidOrderItem(items[3], menuItems, k) &&
+              isValidCustomerOrderItem(items[3], menuItems, rk, sk) &&
               (n <= 4 || (
-                isValidOrderItem(items[4], menuItems, k) &&
+                isValidCustomerOrderItem(items[4], menuItems, rk, sk) &&
                 (n <= 5 || (
-                  isValidOrderItem(items[5], menuItems, k) &&
+                  isValidCustomerOrderItem(items[5], menuItems, rk, sk) &&
                   (n <= 6 || (
-                    isValidOrderItem(items[6], menuItems, k) &&
+                    isValidCustomerOrderItem(items[6], menuItems, rk, sk) &&
                     (n <= 7 || (
-                      isValidOrderItem(items[7], menuItems, k) &&
+                      isValidCustomerOrderItem(items[7], menuItems, rk, sk) &&
                       (n <= 8 || (
-                        isValidOrderItem(items[8], menuItems, k) &&
+                        isValidCustomerOrderItem(items[8], menuItems, rk, sk) &&
                         (n <= 9 || (
-                          isValidOrderItem(items[9], menuItems, k) &&
+                          isValidCustomerOrderItem(items[9], menuItems, rk, sk) &&
                           (n <= 10 || (
-                            isValidOrderItem(items[10], menuItems, k) &&
+                            isValidCustomerOrderItem(items[10], menuItems, rk, sk) &&
                             (n <= 11 || (
-                              isValidOrderItem(items[11], menuItems, k) &&
+                              isValidCustomerOrderItem(items[11], menuItems, rk, sk) &&
                               (n <= 12 || (
-                                isValidOrderItem(items[12], menuItems, k) &&
+                                isValidCustomerOrderItem(items[12], menuItems, rk, sk) &&
                                 (n <= 13 || (
-                                  isValidOrderItem(items[13], menuItems, k) &&
-                                  (n <= 14 || isValidOrderItem(items[14], menuItems, k))
+                                  isValidCustomerOrderItem(items[13], menuItems, rk, sk) &&
+                                  (n <= 14 || isValidCustomerOrderItem(items[14], menuItems, rk, sk))
                                 ))
                               ))
                             ))
@@ -165,32 +200,150 @@ service cloud.firestore {
         ));
     }
 
+    // Admin update item check: allows pricing sandwiches (unitPrice int >= 50, pricePending == false)
+    function isValidAdminOrderItem(item, regularKeys, sandwichKeys) {
+      return item is map &&
+        item.quantity is int && item.quantity >= 1 && item.quantity <= 20 &&
+        (
+          (
+            item.size() == 5 &&
+            item.keys().hasOnly(regularKeys) &&
+            item.dishId is string && item.dishId.size() >= 1 &&
+            item.name is string && item.name.size() >= 1 && item.name.size() <= 120 &&
+            item.unitPrice is int && item.unitPrice >= 50 && item.unitPrice <= 100000 &&
+            item.lineTotal == item.unitPrice * item.quantity
+          ) ||
+          (
+            item.size() == 8 &&
+            item.keys().hasOnly(sandwichKeys) &&
+            item.isSandwich == true &&
+            isValidSandwichIdentity(item.dishId, item.name, item.sandwichType) &&
+            (
+              (item.pricePending == true && item.unitPrice == null && item.lineTotal == null) ||
+              (item.pricePending == false && item.unitPrice is int && item.unitPrice >= 50 && item.unitPrice <= 100000 && item.lineTotal == item.unitPrice * item.quantity)
+            )
+          )
+        );
+    }
+
+    function allAdminOrderItemsValid(items) {
+      let n = items.size();
+      let rk = ['dishId', 'name', 'unitPrice', 'quantity', 'lineTotal'];
+      let sk = ['dishId', 'name', 'unitPrice', 'quantity', 'lineTotal', 'isSandwich', 'sandwichType', 'pricePending'];
+      return n >= 1 && n <= 15 &&
+        isValidAdminOrderItem(items[0], rk, sk) &&
+        (n <= 1 || (
+          isValidAdminOrderItem(items[1], rk, sk) &&
+          (n <= 2 || (
+            isValidAdminOrderItem(items[2], rk, sk) &&
+            (n <= 3 || (
+              isValidAdminOrderItem(items[3], rk, sk) &&
+              (n <= 4 || (
+                isValidAdminOrderItem(items[4], rk, sk) &&
+                (n <= 5 || (
+                  isValidAdminOrderItem(items[5], rk, sk) &&
+                  (n <= 6 || (
+                    isValidAdminOrderItem(items[6], rk, sk) &&
+                    (n <= 7 || (
+                      isValidAdminOrderItem(items[7], rk, sk) &&
+                      (n <= 8 || (
+                        isValidAdminOrderItem(items[8], rk, sk) &&
+                        (n <= 9 || (
+                          isValidAdminOrderItem(items[9], rk, sk) &&
+                          (n <= 10 || (
+                            isValidAdminOrderItem(items[10], rk, sk) &&
+                            (n <= 11 || (
+                              isValidAdminOrderItem(items[11], rk, sk) &&
+                              (n <= 12 || (
+                                isValidAdminOrderItem(items[12], rk, sk) &&
+                                (n <= 13 || (
+                                  isValidAdminOrderItem(items[13], rk, sk) &&
+                                  (n <= 14 || isValidAdminOrderItem(items[14], rk, sk))
+                                ))
+                              ))
+                            ))
+                          ))
+                        ))
+                      ))
+                    ))
+                  ))
+                ))
+              ))
+            ))
+          ))
+        ));
+    }
+
+    function itemLineTotalOrZero(item) {
+      return item.lineTotal is int ? item.lineTotal : 0;
+    }
+
+    function itemIsPending(item) {
+      return ('pricePending' in item) && item.pricePending == true;
+    }
+
+    function hasAnyPendingItem(items) {
+      let n = items.size();
+      return itemIsPending(items[0]) ||
+        (n > 1 && (itemIsPending(items[1]) ||
+          (n > 2 && (itemIsPending(items[2]) ||
+            (n > 3 && (itemIsPending(items[3]) ||
+              (n > 4 && (itemIsPending(items[4]) ||
+                (n > 5 && (itemIsPending(items[5]) ||
+                  (n > 6 && (itemIsPending(items[6]) ||
+                    (n > 7 && (itemIsPending(items[7]) ||
+                      (n > 8 && (itemIsPending(items[8]) ||
+                        (n > 9 && (itemIsPending(items[9]) ||
+                          (n > 10 && (itemIsPending(items[10]) ||
+                            (n > 11 && (itemIsPending(items[11]) ||
+                              (n > 12 && (itemIsPending(items[12]) ||
+                                (n > 13 && (itemIsPending(items[13]) ||
+                                  (n > 14 && itemIsPending(items[14]))))))))))))))))))))))))))));
+    }
+
     function computeOrderSubtotal(items) {
       let n = items.size();
-      return items[0].lineTotal +
-        (n <= 1 ? 0 : items[1].lineTotal +
-          (n <= 2 ? 0 : items[2].lineTotal +
-            (n <= 3 ? 0 : items[3].lineTotal +
-              (n <= 4 ? 0 : items[4].lineTotal +
-                (n <= 5 ? 0 : items[5].lineTotal +
-                  (n <= 6 ? 0 : items[6].lineTotal +
-                    (n <= 7 ? 0 : items[7].lineTotal +
-                      (n <= 8 ? 0 : items[8].lineTotal +
-                        (n <= 9 ? 0 : items[9].lineTotal +
-                          (n <= 10 ? 0 : items[10].lineTotal +
-                            (n <= 11 ? 0 : items[11].lineTotal +
-                              (n <= 12 ? 0 : items[12].lineTotal +
-                                (n <= 13 ? 0 : items[13].lineTotal +
-                                  (n <= 14 ? 0 : items[14].lineTotal))))))))))))));
+      return itemLineTotalOrZero(items[0]) +
+        (n <= 1 ? 0 : itemLineTotalOrZero(items[1]) +
+          (n <= 2 ? 0 : itemLineTotalOrZero(items[2]) +
+            (n <= 3 ? 0 : itemLineTotalOrZero(items[3]) +
+              (n <= 4 ? 0 : itemLineTotalOrZero(items[4]) +
+                (n <= 5 ? 0 : itemLineTotalOrZero(items[5]) +
+                  (n <= 6 ? 0 : itemLineTotalOrZero(items[6]) +
+                    (n <= 7 ? 0 : itemLineTotalOrZero(items[7]) +
+                      (n <= 8 ? 0 : itemLineTotalOrZero(items[8]) +
+                        (n <= 9 ? 0 : itemLineTotalOrZero(items[9]) +
+                          (n <= 10 ? 0 : itemLineTotalOrZero(items[10]) +
+                            (n <= 11 ? 0 : itemLineTotalOrZero(items[11]) +
+                              (n <= 12 ? 0 : itemLineTotalOrZero(items[12]) +
+                                (n <= 13 ? 0 : itemLineTotalOrZero(items[13]) +
+                                  (n <= 14 ? 0 : itemLineTotalOrZero(items[14])))))))))))))));
+    }
+
+    function isValidOrderTotals(data) {
+      let anyPending = hasAnyPendingItem(data.items);
+      let computedSub = computeOrderSubtotal(data.items);
+      return anyPending
+        ? (
+            ('pricingStatus' in data) && data.pricingStatus == 'pending_price' &&
+            data.total == null &&
+            (computedSub == 0 ? data.subtotal == null : (data.subtotal is int && data.subtotal == computedSub))
+          )
+        : (
+            (!('pricingStatus' in data) || data.pricingStatus == 'priced') &&
+            data.subtotal is int && data.subtotal > 0 && data.subtotal <= 5000000 &&
+            data.subtotal == computedSub &&
+            data.total == data.subtotal + 300
+          );
     }
 
     function isValidOrderShape(data) {
       let keys = [
         'orderNumber', 'trackingKey', 'menuDate', 'customerName', 'phone',
         'municipality', 'address', 'notes', 'items', 'subtotal',
-        'deliveryFee', 'total', 'paymentMethod', 'status', 'createdAt', 'updatedAt'
+        'deliveryFee', 'total', 'pricingStatus', 'paymentMethod', 'status', 'createdAt', 'updatedAt'
       ];
-      return data.size() == 16 && data.keys().hasOnly(keys) &&
+      return (data.size() == 16 || data.size() == 17) && data.keys().hasOnly(keys) &&
         data.orderNumber is string && data.orderNumber.matches('^RYN-[0-9]{6}-[0-9]{4}$') &&
         isValidId(data.trackingKey) && data.trackingKey.size() >= 20 &&
         isValidDateKey(data.menuDate) &&
@@ -200,9 +353,8 @@ service cloud.firestore {
         data.address is string && data.address.size() >= 4 && data.address.size() <= 300 &&
         data.notes is string && data.notes.size() <= 500 &&
         data.items is list && data.items.size() >= 1 && data.items.size() <= 15 &&
-        data.subtotal is int && data.subtotal > 0 && data.subtotal <= 5000000 &&
+        (!('pricingStatus' in data) || isValidPricingStatus(data.pricingStatus)) &&
         data.deliveryFee == 300 &&
-        data.total == data.subtotal + 300 &&
         data.paymentMethod == 'cash_on_delivery' &&
         isValidOrderStatus(data.status) &&
         data.createdAt is timestamp &&
@@ -211,55 +363,70 @@ service cloud.firestore {
 
     function isValidOrderVerifiedAgainstMenu(data) {
       let menuPath = /databases/$(database)/documents/dailyMenus/$(data.menuDate);
-      let menuData = get(menuPath).data;
+      let hasMenu = exists(menuPath);
+      let menuData = hasMenu ? get(menuPath).data : null;
+      let menuItems = (hasMenu && menuData.published == true) ? menuData.items : {};
       return data.menuDate == todayAlgiersDateKey() &&
-        exists(menuPath) &&
-        menuData.published == true &&
-        allOrderItemsValidAgainstMenu(data.items, menuData.items) &&
-        data.subtotal == computeOrderSubtotal(data.items);
+        allCustomerOrderItemsValid(data.items, menuItems) &&
+        isValidOrderTotals(data);
     }
 
-    function isValidTrackingItem(item, itemKeys) {
+    function isValidTrackingItem(item, regularKeys, sandwichKeys) {
       return item is map &&
-        item.size() == 3 &&
-        item.keys().hasOnly(itemKeys) &&
         item.name is string && item.name.size() >= 1 && item.name.size() <= 120 &&
         item.quantity is int && item.quantity >= 1 && item.quantity <= 20 &&
-        item.lineTotal is int && item.lineTotal > 0 && item.lineTotal <= 2000000;
+        (
+          (
+            item.size() == 3 &&
+            item.keys().hasOnly(regularKeys) &&
+            item.lineTotal is int && item.lineTotal > 0 && item.lineTotal <= 2000000
+          ) ||
+          (
+            item.size() == 6 &&
+            item.keys().hasOnly(sandwichKeys) &&
+            item.isSandwich == true &&
+            item.sandwichType is string && item.sandwichType in ['سكالوب', 'كبدة', 'ماريني', 'مرقاز', 'فريت أوملات'] &&
+            (
+              (item.pricePending == true && item.lineTotal == null) ||
+              (item.pricePending == false && item.lineTotal is int && item.lineTotal > 0 && item.lineTotal <= 2000000)
+            )
+          )
+        );
     }
 
     function allTrackingItemsValid(itemsSummary) {
       let n = itemsSummary.size();
-      let k = ['name', 'quantity', 'lineTotal'];
+      let rk = ['name', 'quantity', 'lineTotal'];
+      let sk = ['name', 'quantity', 'lineTotal', 'isSandwich', 'sandwichType', 'pricePending'];
       return itemsSummary is list && n >= 1 && n <= 15 &&
-        isValidTrackingItem(itemsSummary[0], k) &&
+        isValidTrackingItem(itemsSummary[0], rk, sk) &&
         (n <= 1 || (
-          isValidTrackingItem(itemsSummary[1], k) &&
+          isValidTrackingItem(itemsSummary[1], rk, sk) &&
           (n <= 2 || (
-            isValidTrackingItem(itemsSummary[2], k) &&
+            isValidTrackingItem(itemsSummary[2], rk, sk) &&
             (n <= 3 || (
-              isValidTrackingItem(itemsSummary[3], k) &&
+              isValidTrackingItem(itemsSummary[3], rk, sk) &&
               (n <= 4 || (
-                isValidTrackingItem(itemsSummary[4], k) &&
+                isValidTrackingItem(itemsSummary[4], rk, sk) &&
                 (n <= 5 || (
-                  isValidTrackingItem(itemsSummary[5], k) &&
+                  isValidTrackingItem(itemsSummary[5], rk, sk) &&
                   (n <= 6 || (
-                    isValidTrackingItem(itemsSummary[6], k) &&
+                    isValidTrackingItem(itemsSummary[6], rk, sk) &&
                     (n <= 7 || (
-                      isValidTrackingItem(itemsSummary[7], k) &&
+                      isValidTrackingItem(itemsSummary[7], rk, sk) &&
                       (n <= 8 || (
-                        isValidTrackingItem(itemsSummary[8], k) &&
+                        isValidTrackingItem(itemsSummary[8], rk, sk) &&
                         (n <= 9 || (
-                          isValidTrackingItem(itemsSummary[9], k) &&
+                          isValidTrackingItem(itemsSummary[9], rk, sk) &&
                           (n <= 10 || (
-                            isValidTrackingItem(itemsSummary[10], k) &&
+                            isValidTrackingItem(itemsSummary[10], rk, sk) &&
                             (n <= 11 || (
-                              isValidTrackingItem(itemsSummary[11], k) &&
+                              isValidTrackingItem(itemsSummary[11], rk, sk) &&
                               (n <= 12 || (
-                                isValidTrackingItem(itemsSummary[12], k) &&
+                                isValidTrackingItem(itemsSummary[12], rk, sk) &&
                                 (n <= 13 || (
-                                  isValidTrackingItem(itemsSummary[13], k) &&
-                                  (n <= 14 || isValidTrackingItem(itemsSummary[14], k))
+                                  isValidTrackingItem(itemsSummary[13], rk, sk) &&
+                                  (n <= 14 || isValidTrackingItem(itemsSummary[14], rk, sk))
                                 ))
                               ))
                             ))
@@ -278,19 +445,24 @@ service cloud.firestore {
     function isValidOrderTrackingShape(data) {
       let keys = [
         'orderId', 'orderNumber', 'status', 'municipality', 'itemCount',
-        'itemsSummary', 'subtotal', 'deliveryFee', 'total', 'paymentMethod',
+        'itemsSummary', 'subtotal', 'deliveryFee', 'total', 'pricingStatus', 'paymentMethod',
         'createdAt', 'updatedAt'
       ];
-      return data.size() == 12 && data.keys().hasOnly(keys) &&
+      let pending = ('pricingStatus' in data) && data.pricingStatus == 'pending_price';
+      return (data.size() == 12 || data.size() == 13) && data.keys().hasOnly(keys) &&
         isValidId(data.orderId) &&
         data.orderNumber is string && data.orderNumber.matches('^RYN-[0-9]{6}-[0-9]{4}$') &&
         isValidOrderStatus(data.status) &&
         isValidMunicipality(data.municipality) &&
         data.itemCount is int && data.itemCount >= 1 && data.itemCount <= 300 &&
         allTrackingItemsValid(data.itemsSummary) &&
-        data.subtotal is int && data.subtotal > 0 &&
+        (!('pricingStatus' in data) || isValidPricingStatus(data.pricingStatus)) &&
         data.deliveryFee == 300 &&
-        data.total == data.subtotal + 300 &&
+        (
+          pending
+            ? (data.total == null && (data.subtotal == null || (data.subtotal is int && data.subtotal > 0)))
+            : (data.subtotal is int && data.subtotal > 0 && data.total == data.subtotal + 300)
+        ) &&
         data.paymentMethod == 'cash_on_delivery' &&
         data.createdAt is timestamp &&
         data.updatedAt is timestamp;
@@ -351,7 +523,8 @@ service cloud.firestore {
       allow get: if isAdmin() && isValidId(orderId);
       allow list: if isAdmin();
 
-      // Customer creates order without account; server enforces today's published menu, prices, deliveryFee=300, total, and atomic tracking doc
+      // Customer creates order without account; server enforces today's published menu for regular dishes,
+      // allowlisted sandwich types with pending price, deliveryFee=300, totals, and atomic tracking doc
       allow create: if isValidId(orderId) &&
         isValidOrderShape(incoming()) &&
         incoming().status == 'pending' &&
@@ -360,10 +533,13 @@ service cloud.firestore {
         isValidOrderVerifiedAgainstMenu(incoming()) &&
         existsAfter(/databases/$(database)/documents/orderTracking/$(incoming().trackingKey));
 
-      // Admin updates order status only (immutable fields preserved)
+      // Admin updates status and/or sandwich pricing (all customer PII & core metadata remain immutable)
       allow update: if isAdmin() && isValidId(orderId) &&
         isValidOrderShape(incoming()) &&
-        incoming().diff(existing()).affectedKeys().hasOnly(['status', 'updatedAt']) &&
+        incoming().diff(existing()).affectedKeys().hasOnly(['status', 'items', 'subtotal', 'total', 'pricingStatus', 'updatedAt']) &&
+        incoming().items.size() == existing().items.size() &&
+        allAdminOrderItemsValid(incoming().items) &&
+        isValidOrderTotals(incoming()) &&
         incoming().createdAt == existing().createdAt &&
         incoming().updatedAt == request.time;
 
@@ -384,21 +560,32 @@ service cloud.firestore {
 
       allow update: if isAdmin() && isValidId(trackingKey) &&
         isValidOrderTrackingShape(incoming()) &&
-        incoming().diff(existing()).affectedKeys().hasOnly(['status', 'updatedAt']) &&
+        incoming().diff(existing()).affectedKeys().hasOnly(['status', 'itemsSummary', 'subtotal', 'total', 'pricingStatus', 'updatedAt']) &&
+        incoming().itemsSummary.size() == existing().itemsSummary.size() &&
         incoming().createdAt == existing().createdAt &&
         incoming().updatedAt == request.time;
 
       allow delete: if false;
     }
 
-    // 5. Admins Registry (Own-UID Check & Admin Read Only, No Client Escalation)
+    // 5. Restaurant Settings (Shared Sandwich Image — Public Get, Admin Write)
+    match /settings/{settingId} {
+      allow get: if settingId == 'sandwiches';
+      allow list: if isAdmin();
+      allow create, update: if isAdmin() && settingId == 'sandwiches' &&
+        isValidSandwichSettings(incoming()) &&
+        incoming().updatedAt == request.time;
+      allow delete: if false;
+    }
+
+    // 6. Admins Registry (Own-UID Check & Admin Read Only, No Client Escalation)
     match /admins/{uid} {
       allow get: if isSignedIn() && isValidId(uid) && (request.auth.uid == uid || isAdmin());
       allow list: if isAdmin();
       allow write: if false;
     }
 
-    // 6. Startup Connectivity Check Document (Non-sensitive read)
+    // 7. Startup Connectivity Check Document (Non-sensitive read)
     match /test/connection {
       allow get: if true;
       allow write: if false;

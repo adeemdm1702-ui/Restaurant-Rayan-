@@ -15,10 +15,12 @@ import {
 } from 'firebase/firestore';
 import {
   ANNABA_MUNICIPALITIES,
+  DEFAULT_SANDWICH_IMAGE_URL,
   DELIVERY_FEE_DZD,
   MAX_ORDER_ITEMS,
   MAX_QTY_PER_ITEM,
   PERMANENT_DISHES_SEED,
+  SANDWICH_OPTION_BY_ID,
 } from '../constants/restaurant';
 import { auth, db, handleFirestoreError, OperationType } from '../firebase';
 import type {
@@ -29,8 +31,11 @@ import type {
   Municipality,
   Order,
   OrderItem,
+  OrderPricingStatus,
   OrderStatus,
   OrderTrackingDoc,
+  OrderTrackingItemSummary,
+  SandwichSettings,
 } from '../types';
 import { getAlgiersDateKey } from '../utils/algiersTime';
 import {
@@ -63,6 +68,58 @@ export function subscribeTodayMenu(
       }
     }
   );
+}
+
+export function subscribeSandwichSettings(
+  onData: (settings: SandwichSettings) => void,
+  onError?: (err: unknown) => void
+): Unsubscribe {
+  const path = 'settings/sandwiches';
+  return onSnapshot(
+    doc(db, 'settings', 'sandwiches'),
+    (snap) => {
+      if (!snap.exists()) {
+        onData({ imageUrl: DEFAULT_SANDWICH_IMAGE_URL });
+        return;
+      }
+      const data = snap.data() as Partial<SandwichSettings>;
+      onData({
+        imageUrl:
+          typeof data.imageUrl === 'string' && data.imageUrl.trim()
+            ? data.imageUrl.trim()
+            : DEFAULT_SANDWICH_IMAGE_URL,
+        updatedAt: data.updatedAt ?? null,
+      });
+    },
+    (error) => {
+      if (onError) {
+        onError(error);
+      } else {
+        onData({ imageUrl: DEFAULT_SANDWICH_IMAGE_URL });
+      }
+    }
+  );
+}
+
+const LOCAL_ASSET_IMAGE_REGEX = /^\/assets\/aistudio\/[a-zA-Z0-9_.-]+$/;
+
+export async function saveSandwichImageUrl(imageUrl: string): Promise<void> {
+  const cleanUrl = imageUrl.trim().slice(0, 2000);
+  if (
+    cleanUrl &&
+    !isValidDishImageUrl(cleanUrl) &&
+    !LOCAL_ASSET_IMAGE_REGEX.test(cleanUrl)
+  ) {
+    throw new Error('رابط صورة السندويتشات غير صالح.');
+  }
+  try {
+    await setDoc(doc(db, 'settings', 'sandwiches'), {
+      imageUrl: cleanUrl,
+      updatedAt: serverTimestamp(),
+    });
+  } catch (error) {
+    handleFirestoreError(error, OperationType.WRITE, 'settings/sandwiches');
+  }
 }
 
 export function subscribeDishes(
@@ -414,7 +471,21 @@ export async function uploadDishImage(
     );
   }
 
-  const { blob: preparedBlob, filename } = await compressImageFile(file);
+  let preparedBlob: Blob = file;
+  let filename =
+    file.type === 'image/png'
+      ? 'dish.png'
+      : file.type === 'image/webp'
+      ? 'dish.webp'
+      : 'dish.jpg';
+
+  // Preserve 100% original quality & resolution when file is already <= 5MB
+  if (file.size > MAX_UPLOAD_BYTES) {
+    const compressed = await compressImageFile(file);
+    preparedBlob = compressed.blob;
+    filename = compressed.filename;
+  }
+
   if (preparedBlob.size <= 0) {
     throw new Error('ملف الصورة فارغ أو تالف.');
   }
@@ -620,15 +691,17 @@ export interface CreatedOrderResult {
   orderId: string;
   orderNumber: string;
   trackingKey: string;
-  subtotal: number;
+  subtotal: number | null;
   deliveryFee: number;
-  total: number;
+  total: number | null;
+  pricingStatus: OrderPricingStatus;
 }
 
 /**
- * Fetches today's live published daily menu from Firestore, recalculates every price
- * from the authoritative server snapshot, and atomically writes both `orders/{orderId}`
- * and zero-PII `orderTracking/{trackingKey}` in a single batch enforced by Firestore Rules.
+ * Fetches today's live published daily menu from Firestore for regular dishes,
+ * validates allowlisted sandwich options (with pricePending: true and no default/zero price),
+ * and atomically writes both `orders/{orderId}` and zero-PII `orderTracking/{trackingKey}`
+ * in a single batch enforced by Firestore Rules.
  */
 export async function createSecureOrder(
   input: CreateOrderInput
@@ -658,28 +731,53 @@ export async function createSecureOrder(
     throw new Error(`الحد الأقصى للطلب الواحد هو ${MAX_ORDER_ITEMS} طبقاً مختلفاً.`);
   }
 
-  // Fetch authoritative live menu directly from Firestore server
-  const menuSnap = await getDocFromServer(doc(db, 'dailyMenus', todayKey));
-  if (!menuSnap.exists()) {
-    throw new Error('عذراً، لم يتم نشر قائمة اليوم بعد. يرجى المحاولة لاحقاً.');
-  }
-  const liveMenu = menuSnap.data() as DailyMenu;
-  if (!liveMenu.published) {
-    throw new Error('عذراً، استقبال الطلبات متوقف حالياً حتى نشر قائمة اليوم.');
+  const hasRegularDishes = input.cartItems.some(
+    (item) => !SANDWICH_OPTION_BY_ID[item.dishId]
+  );
+
+  let liveMenu: DailyMenu | null = null;
+  if (hasRegularDishes) {
+    const menuSnap = await getDocFromServer(doc(db, 'dailyMenus', todayKey));
+    if (!menuSnap.exists()) {
+      throw new Error('عذراً، لم يتم نشر قائمة اليوم بعد. يرجى المحاولة لاحقاً.');
+    }
+    liveMenu = menuSnap.data() as DailyMenu;
+    if (!liveMenu.published) {
+      throw new Error('عذراً، استقبال الطلبات متوقف حالياً حتى نشر قائمة اليوم.');
+    }
   }
 
   const verifiedItems: OrderItem[] = [];
-  let subtotal = 0;
+  let fixedSubtotal = 0;
   let itemCount = 0;
+  let hasPendingPrice = false;
 
   for (const cartItem of input.cartItems) {
-    const authoritative = liveMenu.items?.[cartItem.dishId];
+    const qty = Math.max(1, Math.min(MAX_QTY_PER_ITEM, Math.round(cartItem.quantity)));
+    const sandwichOption = SANDWICH_OPTION_BY_ID[cartItem.dishId];
+
+    if (sandwichOption) {
+      hasPendingPrice = true;
+      verifiedItems.push({
+        dishId: sandwichOption.id,
+        name: sandwichOption.name,
+        unitPrice: null,
+        quantity: qty,
+        lineTotal: null,
+        isSandwich: true,
+        sandwichType: sandwichOption.type,
+        pricePending: true,
+      });
+      itemCount += qty;
+      continue;
+    }
+
+    const authoritative = liveMenu?.items?.[cartItem.dishId];
     if (!authoritative || !authoritative.available) {
       throw new Error(
         `عذراً، طبق "${cartItem.name}" لم يعد متوفراً في قائمة اليوم. يرجى تحديث السلة.`
       );
     }
-    const qty = Math.max(1, Math.min(MAX_QTY_PER_ITEM, Math.round(cartItem.quantity)));
     const unitPrice = Math.round(authoritative.price);
     const lineTotal = unitPrice * qty;
     verifiedItems.push({
@@ -689,12 +787,18 @@ export async function createSecureOrder(
       quantity: qty,
       lineTotal,
     });
-    subtotal += lineTotal;
+    fixedSubtotal += lineTotal;
     itemCount += qty;
   }
 
   const deliveryFee = DELIVERY_FEE_DZD;
-  const total = subtotal + deliveryFee;
+  const pricingStatus: OrderPricingStatus = hasPendingPrice ? 'pending_price' : 'priced';
+  const subtotal: number | null = hasPendingPrice
+    ? fixedSubtotal > 0
+      ? fixedSubtotal
+      : null
+    : fixedSubtotal;
+  const total: number | null = hasPendingPrice ? null : fixedSubtotal + deliveryFee;
 
   const orderId = generateSafeDocId('ord');
   const orderNumber = generateOrderNumber(todayKey);
@@ -715,11 +819,29 @@ export async function createSecureOrder(
     subtotal,
     deliveryFee,
     total,
+    pricingStatus,
     paymentMethod: 'cash_on_delivery' as const,
     status: 'pending' as const,
     createdAt: nowTs,
     updatedAt: nowTs,
   };
+
+  const itemsSummary: OrderTrackingItemSummary[] = verifiedItems.map((it) =>
+    it.isSandwich && it.sandwichType
+      ? {
+          name: it.name,
+          quantity: it.quantity,
+          lineTotal: it.lineTotal,
+          isSandwich: true,
+          sandwichType: it.sandwichType,
+          pricePending: Boolean(it.pricePending),
+        }
+      : {
+          name: it.name,
+          quantity: it.quantity,
+          lineTotal: it.lineTotal,
+        }
+  );
 
   const trackingDocPayload = {
     orderId,
@@ -727,14 +849,11 @@ export async function createSecureOrder(
     status: 'pending' as const,
     municipality: input.municipality,
     itemCount,
-    itemsSummary: verifiedItems.map((it) => ({
-      name: it.name,
-      quantity: it.quantity,
-      lineTotal: it.lineTotal,
-    })),
+    itemsSummary,
     subtotal,
     deliveryFee,
     total,
+    pricingStatus,
     paymentMethod: 'cash_on_delivery' as const,
     createdAt: nowTs,
     updatedAt: nowTs,
@@ -753,6 +872,7 @@ export async function createSecureOrder(
       subtotal,
       deliveryFee,
       total,
+      pricingStatus,
     };
   } catch (error) {
     handleFirestoreError(error, OperationType.CREATE, `orders/${orderId}`);
@@ -797,6 +917,119 @@ export async function updateOrderStatus(
       updatedAt: nowTs,
     });
     await batch.commit();
+  } catch (error) {
+    handleFirestoreError(error, OperationType.UPDATE, path);
+  }
+}
+
+/**
+ * Updates sandwich unit prices on an existing order, recalculates item totals,
+ * subtotal, and final total (+ deliveryFee), marks pricingStatus as 'priced',
+ * and optionally confirms the order atomically across both `orders` and `orderTracking`.
+ */
+export async function updateOrderSandwichPrices(
+  order: Order,
+  sandwichUnitPricesByIndex: Record<number, number>,
+  confirmOrder: boolean
+): Promise<{
+  subtotal: number | null;
+  total: number | null;
+  pricingStatus: OrderPricingStatus;
+  status: OrderStatus;
+}> {
+  const updatedItems: OrderItem[] = order.items.map((item, idx) => {
+    if (!item.isSandwich) {
+      return {
+        dishId: item.dishId,
+        name: item.name,
+        unitPrice: item.unitPrice,
+        quantity: item.quantity,
+        lineTotal: item.lineTotal,
+      };
+    }
+
+    const rawInput = sandwichUnitPricesByIndex[idx];
+    const resolvedUnitPrice =
+      typeof rawInput === 'number' && Number.isFinite(rawInput)
+        ? Math.round(rawInput)
+        : item.unitPrice;
+
+    if (
+      resolvedUnitPrice === null ||
+      !Number.isInteger(resolvedUnitPrice) ||
+      resolvedUnitPrice < 50 ||
+      resolvedUnitPrice > 100000
+    ) {
+      throw new Error(
+        `يرجى إدخال سعر صحيح (بين 50 و 100,000 دج) لصنف "${item.name}".`
+      );
+    }
+
+    return {
+      dishId: item.dishId,
+      name: item.name,
+      unitPrice: resolvedUnitPrice,
+      quantity: item.quantity,
+      lineTotal: resolvedUnitPrice * item.quantity,
+      isSandwich: true,
+      sandwichType: item.sandwichType,
+      pricePending: false,
+    };
+  });
+
+  const anyStillPending = updatedItems.some((it) => it.pricePending === true);
+  const computedSub = updatedItems.reduce((sum, it) => sum + (it.lineTotal ?? 0), 0);
+  const pricingStatus: OrderPricingStatus = anyStillPending ? 'pending_price' : 'priced';
+  const subtotal: number | null = anyStillPending
+    ? computedSub > 0
+      ? computedSub
+      : null
+    : computedSub;
+  const total: number | null = anyStillPending ? null : computedSub + order.deliveryFee;
+  const nextStatus: OrderStatus = confirmOrder ? 'confirmed' : order.status;
+
+  const updatedSummary: OrderTrackingItemSummary[] = updatedItems.map((it) =>
+    it.isSandwich && it.sandwichType
+      ? {
+          name: it.name,
+          quantity: it.quantity,
+          lineTotal: it.lineTotal,
+          isSandwich: true,
+          sandwichType: it.sandwichType,
+          pricePending: Boolean(it.pricePending),
+        }
+      : {
+          name: it.name,
+          quantity: it.quantity,
+          lineTotal: it.lineTotal,
+        }
+  );
+
+  const path = `orders/${order.id}`;
+  try {
+    const batch = writeBatch(db);
+    const nowTs = serverTimestamp();
+
+    batch.update(doc(db, 'orders', order.id), {
+      items: updatedItems,
+      subtotal,
+      total,
+      pricingStatus,
+      status: nextStatus,
+      updatedAt: nowTs,
+    });
+
+    batch.update(doc(db, 'orderTracking', order.trackingKey), {
+      itemsSummary: updatedSummary,
+      subtotal,
+      total,
+      pricingStatus,
+      status: nextStatus,
+      updatedAt: nowTs,
+    });
+
+    await batch.commit();
+    return { subtotal, total, pricingStatus, status: nextStatus };
   } catch (error) {
     handleFirestoreError(error, OperationType.UPDATE, path);
   }

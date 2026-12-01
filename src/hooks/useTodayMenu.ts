@@ -1,8 +1,16 @@
 import { useEffect, useMemo, useState } from 'react';
+import { DEFAULT_SANDWICH_IMAGE_URL } from '../constants/restaurant';
 import { useCart } from '../context/CartContext';
-import { subscribeTodayMenu } from '../services/restaurantApi';
+import {
+  subscribeSandwichSettings,
+  subscribeTodayMenu,
+} from '../services/restaurantApi';
 import type { DailyMenu, DailyMenuItemSnapshot } from '../types';
 import { getAlgiersDateKey } from '../utils/algiersTime';
+import {
+  resolveDishImageUrl,
+  sortDishesWithImagesFirst,
+} from '../utils/dishImageMatcher';
 
 export interface AvailableDishView extends DailyMenuItemSnapshot {
   id: string;
@@ -11,6 +19,9 @@ export interface AvailableDishView extends DailyMenuItemSnapshot {
 export function useTodayMenu() {
   const [dateKey, setDateKey] = useState<string>(() => getAlgiersDateKey());
   const [menu, setMenu] = useState<DailyMenu | null>(null);
+  const [sandwichImageUrl, setSandwichImageUrl] = useState<string>(
+    DEFAULT_SANDWICH_IMAGE_URL
+  );
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState<string | null>(null);
   const { syncWithTodayMenu } = useCart();
@@ -43,6 +54,14 @@ export function useTodayMenu() {
     return unsub;
   }, [dateKey, syncWithTodayMenu]);
 
+  useEffect(() => {
+    const unsub = subscribeSandwichSettings(
+      (settings) => setSandwichImageUrl(settings.imageUrl || DEFAULT_SANDWICH_IMAGE_URL),
+      () => setSandwichImageUrl(DEFAULT_SANDWICH_IMAGE_URL)
+    );
+    return unsub;
+  }, []);
+
   const availableDishes: AvailableDishView[] = useMemo(() => {
     if (!menu || !menu.published || !menu.items) return [];
     const orderedIds = Array.isArray(menu.dishIds)
@@ -53,10 +72,14 @@ export function useTodayMenu() {
     for (const id of orderedIds) {
       const snap = menu.items[id];
       if (snap && snap.available) {
-        result.push({ id, ...snap });
+        result.push({
+          id,
+          ...snap,
+          imageUrl: resolveDishImageUrl(snap),
+        });
       }
     }
-    return result;
+    return sortDishesWithImagesFirst(result);
   }, [menu]);
 
   return {
@@ -64,6 +87,7 @@ export function useTodayMenu() {
     menu,
     isPublished: Boolean(menu?.published),
     availableDishes,
+    sandwichImageUrl,
     loading,
     error,
   };

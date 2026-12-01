@@ -13,6 +13,7 @@ import { Link } from 'react-router-dom';
 import {
   ANNABA_MUNICIPALITIES,
   DELIVERY_FEE_DZD,
+  SANDWICH_PRICE_NOTICE,
 } from '../constants/restaurant';
 import { useCart } from '../context/CartContext';
 import { useTodayMenu } from '../hooks/useTodayMenu';
@@ -25,8 +26,9 @@ import { formatDzd } from '../utils/algiersTime';
 import { isValidPhoneInput } from '../utils/trackingCrypto';
 
 export function CheckoutPage() {
-  const { items, subtotal, clearCart, openDrawer } = useCart();
+  const { items, subtotal, hasPendingPriceItems, clearCart, openDrawer } = useCart();
   const { isPublished } = useTodayMenu();
+  const hasRegularDishes = items.some((it) => !it.isSandwich);
 
   const [customerName, setCustomerName] = useState('');
   const [phone, setPhone] = useState('');
@@ -167,17 +169,29 @@ export function CheckoutPage() {
             )}
           </div>
 
+          {result.pricingStatus === 'pending_price' && (
+            <div className="p-4 rounded-lg bg-[#FAF3E6] border border-[#E6CFA6] text-xs leading-relaxed text-[#7A541F] font-medium text-right">
+              {SANDWICH_PRICE_NOTICE}
+            </div>
+          )}
+
           <div className="text-sm border-t border-b border-[#E5D9CC] py-4 space-y-2 text-right">
             <div className="flex justify-between">
               <span className="text-[#685658]">بلدية التوصيل</span>
               <span className="font-medium text-[#231417]">{municipalityUsed}</span>
             </div>
-            <div className="flex justify-between">
-              <span className="text-[#685658]">مجموع الأطباق</span>
-              <span className="tabular-nums font-medium text-[#231417]">
-                {formatDzd(result.subtotal)}
-              </span>
-            </div>
+            {result.subtotal !== null && (
+              <div className="flex justify-between">
+                <span className="text-[#685658]">
+                  {result.pricingStatus === 'pending_price'
+                    ? 'مجموع الأطباق ذات السعر الثابت'
+                    : 'مجموع الأطباق'}
+                </span>
+                <span className="tabular-nums font-medium text-[#231417]">
+                  {formatDzd(result.subtotal)}
+                </span>
+              </div>
+            )}
             <div className="flex justify-between">
               <span className="text-[#685658]">سعر التوصيل</span>
               <span className="tabular-nums font-medium text-[#231417]">
@@ -186,9 +200,15 @@ export function CheckoutPage() {
             </div>
             <div className="flex justify-between pt-2 border-t border-[#F0E6DB] text-base font-bold">
               <span className="text-[#231417]">المجموع النهائي</span>
-              <span className="tabular-nums text-[#5C111D]">
-                {formatDzd(result.total)}
-              </span>
+              {result.total !== null ? (
+                <span className="tabular-nums text-[#5C111D]">
+                  {formatDzd(result.total)}
+                </span>
+              ) : (
+                <span className="text-sm text-[#8E652A]">
+                  يُحدد بعد تأكيد سعر السندويتشات
+                </span>
+              )}
             </div>
             <div className="flex justify-between text-xs text-[#685658] pt-1">
               <span>طريقة الدفع</span>
@@ -259,10 +279,10 @@ export function CheckoutPage() {
           </h1>
         </div>
 
-        {!isPublished && (
+        {!isPublished && hasRegularDishes && (
           <div className="mb-6 p-4 bg-[#FAF3E6] border border-[#E6CFA6] rounded-lg text-sm text-[#8E652A]">
-            ملاحظة: قائمة اليوم غير منشورة حالياً، لن يتم قبول الطلب حتى تفعيل
-            القائمة من الإدارة.
+            ملاحظة: قائمة اليوم غير منشورة حالياً، لن يتم قبول الطلب للأطباق اليومية
+            حتى تفعيل القائمة من الإدارة.
           </div>
         )}
 
@@ -521,33 +541,60 @@ export function CheckoutPage() {
             </div>
 
             <ul className="divide-y divide-[#F0E6DB] text-sm">
-              {items.map((item) => (
-                <li
-                  key={item.dishId}
-                  className="py-3 flex items-center justify-between gap-3"
-                >
-                  <div className="min-w-0">
-                    <p className="font-medium text-[#231417] truncate">
-                      {item.name}
-                    </p>
-                    <p className="text-xs text-[#685658] tabular-nums">
-                      {item.quantity} × {formatDzd(item.price)}
-                    </p>
-                  </div>
-                  <span className="font-semibold text-[#231417] tabular-nums whitespace-nowrap">
-                    {formatDzd(item.price * item.quantity)}
-                  </span>
-                </li>
-              ))}
+              {items.map((item) => {
+                const isPending = item.isSandwich || item.price === null;
+                return (
+                  <li
+                    key={item.dishId}
+                    className="py-3 flex items-center justify-between gap-3"
+                  >
+                    <div className="min-w-0">
+                      <p className="font-medium text-[#231417] truncate">
+                        {item.name}
+                      </p>
+                      {isPending ? (
+                        <p className="text-xs text-[#8E652A] tabular-nums">
+                          الكمية: {item.quantity} · السعر يحدد بعد التأكيد
+                        </p>
+                      ) : (
+                        <p className="text-xs text-[#685658] tabular-nums">
+                          {item.quantity} × {formatDzd(item.price as number)}
+                        </p>
+                      )}
+                    </div>
+                    {isPending ? (
+                      <span className="text-xs font-semibold text-[#8E652A] whitespace-nowrap">
+                        يُحدد بعد التأكيد
+                      </span>
+                    ) : (
+                      <span className="font-semibold text-[#231417] tabular-nums whitespace-nowrap">
+                        {formatDzd((item.price as number) * item.quantity)}
+                      </span>
+                    )}
+                  </li>
+                );
+              })}
             </ul>
 
-            <div className="pt-4 border-t border-[#E5D9CC] space-y-2.5 text-sm">
-              <div className="flex items-center justify-between">
-                <span className="text-[#685658]">مجموع الأطباق</span>
-                <span className="font-semibold text-[#231417] tabular-nums">
-                  {formatDzd(subtotal)}
-                </span>
+            {hasPendingPriceItems && (
+              <div className="p-3.5 rounded-lg bg-[#FAF3E6] border border-[#E6CFA6] text-xs leading-relaxed text-[#7A541F] font-medium">
+                {SANDWICH_PRICE_NOTICE}
               </div>
+            )}
+
+            <div className="pt-4 border-t border-[#E5D9CC] space-y-2.5 text-sm">
+              {(!hasPendingPriceItems || subtotal > 0) && (
+                <div className="flex items-center justify-between">
+                  <span className="text-[#685658]">
+                    {hasPendingPriceItems
+                      ? 'مجموع الأطباق ذات السعر الثابت'
+                      : 'مجموع الأطباق'}
+                  </span>
+                  <span className="font-semibold text-[#231417] tabular-nums">
+                    {formatDzd(subtotal)}
+                  </span>
+                </div>
+              )}
 
               {municipality ? (
                 <>
@@ -563,9 +610,15 @@ export function CheckoutPage() {
                     <span className="text-[#231417]">
                       المجموع النهائي شاملاً التوصيل
                     </span>
-                    <span className="text-lg text-[#5C111D] tabular-nums">
-                      {formatDzd(grandTotal)}
-                    </span>
+                    {hasPendingPriceItems ? (
+                      <span className="text-xs sm:text-sm text-[#8E652A] text-left">
+                        يُحدد بعد تأكيد السعر
+                      </span>
+                    ) : (
+                      <span className="text-lg text-[#5C111D] tabular-nums">
+                        {formatDzd(grandTotal)}
+                      </span>
+                    )}
                   </div>
                 </>
               ) : (

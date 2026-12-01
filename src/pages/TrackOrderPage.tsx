@@ -11,6 +11,7 @@ import { useSearchParams } from 'react-router-dom';
 import {
   ORDER_STATUS_META,
   ORDER_STATUS_STEPS,
+  SANDWICH_PRICE_NOTICE,
 } from '../constants/restaurant';
 import { lookupOrderTracking } from '../services/restaurantApi';
 import type { OrderStatus, OrderTrackingDoc } from '../types';
@@ -228,6 +229,12 @@ export function TrackOrderPage() {
                 <span>تاريخ الطلب: {formatTimestampArabic(tracking.createdAt)}</span>
               </div>
 
+              {tracking.pricingStatus === 'pending_price' && (
+                <div className="p-3.5 rounded-lg bg-[#FAF3E6] border border-[#E6CFA6] text-xs leading-relaxed text-[#7A541F] font-medium">
+                  {SANDWICH_PRICE_NOTICE}
+                </div>
+              )}
+
               <ul className="divide-y divide-[#F0E6DB] border-t border-b border-[#F0E6DB] py-2">
                 {tracking.itemsSummary.map((item, idx) => (
                   <li
@@ -240,20 +247,32 @@ export function TrackOrderPage() {
                         × {item.quantity}
                       </span>
                     </span>
-                    <span className="font-medium text-[#231417] tabular-nums">
-                      {formatDzd(item.lineTotal)}
-                    </span>
+                    {item.pricePending || item.lineTotal === null ? (
+                      <span className="text-xs font-semibold text-[#8E652A]">
+                        بانتظار تحديد السعر
+                      </span>
+                    ) : (
+                      <span className="font-medium text-[#231417] tabular-nums">
+                        {formatDzd(item.lineTotal)}
+                      </span>
+                    )}
                   </li>
                 ))}
               </ul>
 
               <div className="space-y-1.5">
-                <div className="flex justify-between">
-                  <span className="text-[#685658]">مجموع الأطباق</span>
-                  <span className="tabular-nums font-medium">
-                    {formatDzd(tracking.subtotal)}
-                  </span>
-                </div>
+                {tracking.subtotal !== null && (
+                  <div className="flex justify-between">
+                    <span className="text-[#685658]">
+                      {tracking.pricingStatus === 'pending_price'
+                        ? 'مجموع الأطباق ذات السعر الثابت'
+                        : 'مجموع الأطباق'}
+                    </span>
+                    <span className="tabular-nums font-medium">
+                      {formatDzd(tracking.subtotal)}
+                    </span>
+                  </div>
+                )}
                 <div className="flex justify-between">
                   <span className="text-[#685658]">سعر التوصيل</span>
                   <span className="tabular-nums font-medium">
@@ -262,9 +281,15 @@ export function TrackOrderPage() {
                 </div>
                 <div className="flex justify-between pt-2 border-t border-[#F0E6DB] text-base font-bold">
                   <span>المجموع النهائي</span>
-                  <span className="text-[#5C111D] tabular-nums">
-                    {formatDzd(tracking.total)}
-                  </span>
+                  {tracking.total !== null ? (
+                    <span className="text-[#5C111D] tabular-nums">
+                      {formatDzd(tracking.total)}
+                    </span>
+                  ) : (
+                    <span className="text-sm text-[#8E652A]">
+                      يُحدد بعد تأكيد سعر السندويتشات
+                    </span>
+                  )}
                 </div>
               </div>
             </div>

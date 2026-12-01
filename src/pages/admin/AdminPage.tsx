@@ -11,12 +11,17 @@ import {
 } from 'lucide-react';
 import { useEffect, useState } from 'react';
 import { Link } from 'react-router-dom';
-import { RESTAURANT_ASSETS, RESTAURANT_INFO } from '../../constants/restaurant';
+import {
+  DEFAULT_SANDWICH_IMAGE_URL,
+  RESTAURANT_ASSETS,
+  RESTAURANT_INFO,
+} from '../../constants/restaurant';
 import { useAuth } from '../../context/AuthContext';
 import {
   subscribeDailyMenuArchive,
   subscribeDishes,
   subscribeOrders,
+  subscribeSandwichSettings,
   subscribeTodayMenu,
 } from '../../services/restaurantApi';
 import type { DailyMenu, Dish, Order } from '../../types';
@@ -48,6 +53,9 @@ export function AdminPage() {
   const [orders, setOrders] = useState<Order[]>([]);
   const [todayMenu, setTodayMenu] = useState<DailyMenu | null>(null);
   const [menuArchive, setMenuArchive] = useState<DailyMenu[]>([]);
+  const [sandwichImageUrl, setSandwichImageUrl] = useState<string>(
+    DEFAULT_SANDWICH_IMAGE_URL
+  );
   const [dataLoading, setDataLoading] = useState(true);
   const [dataError, setDataError] = useState<string | null>(null);
 
@@ -113,11 +121,17 @@ export function AdminPage() {
       (err) => console.error('Admin menu archive subscription error:', err)
     );
 
+    const unsubSandwich = subscribeSandwichSettings(
+      (settings) => setSandwichImageUrl(settings.imageUrl || DEFAULT_SANDWICH_IMAGE_URL),
+      (err) => console.error('Admin sandwich settings subscription error:', err)
+    );
+
     return () => {
       unsubDishes();
       unsubOrders();
       unsubTodayMenu();
       unsubArchive();
+      unsubSandwich();
     };
   }, [isAdmin, todayKey]);
 
@@ -327,7 +341,12 @@ export function AdminPage() {
                 dishes={dishes}
               />
             )}
-            {activeTab === 'dishes' && <AdminDishesTab dishes={dishes} />}
+            {activeTab === 'dishes' && (
+              <AdminDishesTab
+                dishes={dishes}
+                sandwichImageUrl={sandwichImageUrl}
+              />
+            )}
             {activeTab === 'analytics' && (
               <AdminAnalyticsTab todayKey={todayKey} orders={orders} />
             )}

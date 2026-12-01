@@ -16,9 +16,10 @@ interface CartContextValue {
   isDrawerOpen: boolean;
   itemCount: number;
   subtotal: number;
+  hasPendingPriceItems: boolean;
   openDrawer: () => void;
   closeDrawer: () => void;
-  addItem: (item: Omit<CartItem, 'quantity'>) => void;
+  addItem: (item: Omit<CartItem, 'quantity'>, quantity?: number) => void;
   incrementItem: (dishId: string) => void;
   decrementItem: (dishId: string) => void;
   removeItem: (dishId: string) => void;
@@ -43,7 +44,7 @@ function readInitialCart(): CartItem[] {
         Boolean(x) &&
         typeof x.dishId === 'string' &&
         typeof x.name === 'string' &&
-        typeof x.price === 'number' &&
+        (typeof x.price === 'number' || (x.price === null && x.isSandwich === true)) &&
         typeof x.quantity === 'number' &&
         x.quantity >= 1
     );
@@ -67,7 +68,8 @@ export function CartProvider({ children }: { children: ReactNode }) {
   const openDrawer = useCallback(() => setIsDrawerOpen(true), []);
   const closeDrawer = useCallback(() => setIsDrawerOpen(false), []);
 
-  const addItem = useCallback((item: Omit<CartItem, 'quantity'>) => {
+  const addItem = useCallback((item: Omit<CartItem, 'quantity'>, quantity = 1) => {
+    const safeAdd = Math.max(1, Math.min(MAX_QTY_PER_ITEM, Math.round(quantity)));
     setItems((prev) => {
       const existing = prev.find((x) => x.dishId === item.dishId);
       if (existing) {
@@ -78,7 +80,9 @@ export function CartProvider({ children }: { children: ReactNode }) {
                 name: item.name,
                 price: item.price,
                 imageUrl: item.imageUrl,
-                quantity: Math.min(MAX_QTY_PER_ITEM, x.quantity + 1),
+                isSandwich: item.isSandwich,
+                sandwichType: item.sandwichType,
+                quantity: Math.min(MAX_QTY_PER_ITEM, x.quantity + safeAdd),
               }
             : x
         );
@@ -86,7 +90,7 @@ export function CartProvider({ children }: { children: ReactNode }) {
       if (prev.length >= MAX_ORDER_ITEMS) {
         return prev;
       }
-      return [...prev, { ...item, quantity: 1 }];
+      return [...prev, { ...item, quantity: safeAdd }];
     });
   }, []);
 
@@ -129,6 +133,11 @@ export function CartProvider({ children }: { children: ReactNode }) {
       let changed = false;
       const next: CartItem[] = [];
       for (const item of prev) {
+        // Sandwiches are always available and not stored in dailyMenus.items
+        if (item.isSandwich) {
+          next.push(item);
+          continue;
+        }
         const live = menu.items?.[item.dishId];
         if (!live || !live.available) {
           changed = true;
@@ -159,8 +168,17 @@ export function CartProvider({ children }: { children: ReactNode }) {
     [items]
   );
 
+  const hasPendingPriceItems = useMemo(
+    () => items.some((item) => item.isSandwich || item.price === null),
+    [items]
+  );
+
   const subtotal = useMemo(
-    () => items.reduce((sum, item) => sum + item.price * item.quantity, 0),
+    () =>
+      items.reduce(
+        (sum, item) => sum + (item.price !== null ? item.price * item.quantity : 0),
+        0
+      ),
     [items]
   );
 
@@ -171,6 +189,7 @@ export function CartProvider({ children }: { children: ReactNode }) {
         isDrawerOpen,
         itemCount,
         subtotal,
+        hasPendingPriceItems,
         openDrawer,
         closeDrawer,
         addItem,

@@ -1,4 +1,4 @@
-import type { Municipality, OrderStatus } from '../types';
+import type { Municipality, OrderStatus, SandwichType } from '../types';
 
 export const RESTAURANT_ASSETS = {
   logo: '/assets/aistudio/1795797706269_603fdd00_603fdd00.jpg',
@@ -147,3 +147,26 @@ export const PERMANENT_DISHES_SEED: readonly PermanentDishSeed[] = [
   { id: 'dish_36', name: 'لوبيا خضرة لحم', price: 900, category: 'الغراتان والخضر', sortOrder: 36 },
   { id: 'dish_37', name: 'غناوية لحم', price: 900, category: 'الغراتان والخضر', sortOrder: 37 },
 ] as const;
+
+export const SANDWICH_CATEGORY = 'السندويتشات';
+export const DEFAULT_SANDWICH_IMAGE_URL = '/assets/aistudio/_________3a51ad54.jpg';
+export const SANDWICH_PRICE_NOTICE =
+  'السعر يحدد من طرف المطعم بعد استلام الطلب، وسيتم الاتصال بك لتأكيد السعر والطلب.';
+
+export interface SandwichOption {
+  id: string;
+  type: SandwichType;
+  name: string;
+}
+
+export const SANDWICH_OPTIONS: readonly SandwichOption[] = [
+  { id: 'sandwich_escalope', type: 'سكالوب', name: 'سندويتش - سكالوب' },
+  { id: 'sandwich_kebda', type: 'كبدة', name: 'سندويتش - كبدة' },
+  { id: 'sandwich_marine', type: 'ماريني', name: 'سندويتش - ماريني' },
+  { id: 'sandwich_merguez', type: 'مرقاز', name: 'سندويتش - مرقاز' },
+  { id: 'sandwich_frite_omelette', type: 'فريت أوملات', name: 'سندويتش - فريت أوملات' },
+] as const;
+
+export const SANDWICH_OPTION_BY_ID: Record<string, SandwichOption> = Object.fromEntries(
+  SANDWICH_OPTIONS.map((opt) => [opt.id, opt])
+);

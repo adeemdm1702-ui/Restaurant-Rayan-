@@ -49,21 +49,40 @@ export interface DailyMenu {
   updatedAt?: Timestamp | null;
 }
 
+export type SandwichType =
+  | 'سكالوب'
+  | 'كبدة'
+  | 'ماريني'
+  | 'مرقاز'
+  | 'فريت أوملات';
+
+export type OrderPricingStatus = 'priced' | 'pending_price';
+
+export interface SandwichSettings {
+  imageUrl: string;
+  updatedAt?: Timestamp | null;
+}
+
 export interface CartItem {
   dishId: string;
   name: string;
-  price: number;
+  price: number | null;
   category: string;
   imageUrl: string;
   quantity: number;
+  isSandwich?: boolean;
+  sandwichType?: SandwichType;
 }
 
 export interface OrderItem {
   dishId: string;
   name: string;
-  unitPrice: number;
+  unitPrice: number | null;
   quantity: number;
-  lineTotal: number;
+  lineTotal: number | null;
+  isSandwich?: boolean;
+  sandwichType?: SandwichType;
+  pricePending?: boolean;
 }
 
 export interface Order {
@@ -77,9 +96,10 @@ export interface Order {
   address: string;
   notes: string;
   items: OrderItem[];
-  subtotal: number;
+  subtotal: number | null;
   deliveryFee: number;
-  total: number;
+  total: number | null;
+  pricingStatus?: OrderPricingStatus;
   paymentMethod: 'cash_on_delivery';
   status: OrderStatus;
   createdAt?: Timestamp | null;
@@ -89,7 +109,10 @@ export interface Order {
 export interface OrderTrackingItemSummary {
   name: string;
   quantity: number;
-  lineTotal: number;
+  lineTotal: number | null;
+  isSandwich?: boolean;
+  sandwichType?: SandwichType;
+  pricePending?: boolean;
 }
 
 export interface OrderTrackingDoc {
@@ -99,9 +122,10 @@ export interface OrderTrackingDoc {
   municipality: Municipality;
   itemCount: number;
   itemsSummary: OrderTrackingItemSummary[];
-  subtotal: number;
+  subtotal: number | null;
   deliveryFee: number;
-  total: number;
+  total: number | null;
+  pricingStatus?: OrderPricingStatus;
   paymentMethod: 'cash_on_delivery';
   createdAt?: Timestamp | null;
   updatedAt?: Timestamp | null;

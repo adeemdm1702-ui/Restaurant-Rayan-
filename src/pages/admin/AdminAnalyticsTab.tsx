@@ -15,8 +15,8 @@ export function AdminAnalyticsTab({ todayKey, orders }: AdminAnalyticsTabProps) 
     const todayValidOrders = todayOrders.filter((o) => o.status !== 'cancelled');
 
     const dailyOrdersCount = todayOrders.length;
-    const dailySales = todayValidOrders.reduce((s, o) => s + o.total, 0);
-    const totalSales = validOrders.reduce((s, o) => s + o.total, 0);
+    const dailySales = todayValidOrders.reduce((s, o) => s + (o.total ?? 0), 0);
+    const totalSales = validOrders.reduce((s, o) => s + (o.total ?? 0), 0);
 
     // Aggregate top ordered dishes
     const dishStatsMap = new Map<
@@ -33,7 +33,7 @@ export function AdminAnalyticsTab({ todayKey, orders }: AdminAnalyticsTabProps) 
           revenue: 0,
         };
         current.quantity += item.quantity;
-        current.revenue += item.lineTotal;
+        current.revenue += item.lineTotal ?? 0;
         dishStatsMap.set(key, current);
       }
     }
@@ -58,7 +58,7 @@ export function AdminAnalyticsTab({ todayKey, orders }: AdminAnalyticsTabProps) 
       cur.ordersCount += 1;
       if (order.status !== 'cancelled') {
         cur.validCount += 1;
-        cur.revenue += order.total;
+        cur.revenue += order.total ?? 0;
       }
       byDateMap.set(k, cur);
     }

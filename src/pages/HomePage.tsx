@@ -1,13 +1,14 @@
 import { ArrowLeft, Clock, MapPin, MessageCircle, Phone } from 'lucide-react';
 import { Link } from 'react-router-dom';
 import { DishCard } from '../components/DishCard';
+import { SandwichCard } from '../components/SandwichCard';
 import { RESTAURANT_ASSETS, RESTAURANT_INFO } from '../constants/restaurant';
 import { useTodayMenu } from '../hooks/useTodayMenu';
 import { formatDateKeyArabic } from '../utils/algiersTime';
 
 export function HomePage() {
-  const { dateKey, availableDishes, loading } = useTodayMenu();
-  const featuredDishes = availableDishes.slice(0, 6);
+  const { dateKey, availableDishes, sandwichImageUrl, loading } = useTodayMenu();
+  const featuredDishes = availableDishes.slice(0, 5);
 
   return (
     <div className="bg-[#FBF8F4]">
@@ -135,6 +136,7 @@ export function HomePage() {
               {featuredDishes.map((dish) => (
                 <DishCard key={dish.id} dish={dish} />
               ))}
+              <SandwichCard imageUrl={sandwichImageUrl} />
             </div>
           ) : (
             <div className="bg-white border border-[#E5D9CC] rounded-xl p-10 sm:p-12 text-center max-w-2xl mx-auto">

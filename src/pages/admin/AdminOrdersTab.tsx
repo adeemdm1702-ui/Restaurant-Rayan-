@@ -1,7 +1,19 @@
-import { Eye, MapPin, Phone, Search, X } from 'lucide-react';
-import { useMemo, useState } from 'react';
+import {
+  AlertTriangle,
+  CheckCircle2,
+  Eye,
+  MapPin,
+  Phone,
+  Search,
+  Wallet,
+  X,
+} from 'lucide-react';
+import { useEffect, useMemo, useState } from 'react';
 import { ORDER_STATUS_META } from '../../constants/restaurant';
-import { updateOrderStatus } from '../../services/restaurantApi';
+import {
+  updateOrderSandwichPrices,
+  updateOrderStatus,
+} from '../../services/restaurantApi';
 import type { Order, OrderStatus } from '../../types';
 import { formatDzd, formatTimestampArabic } from '../../utils/algiersTime';
 
@@ -21,33 +33,79 @@ const STATUS_SORT_PRIORITY: Record<OrderStatus, number> = {
   cancelled: 5,
 };
 
+function isOrderPendingPrice(order: Order): boolean {
+  return (
+    order.pricingStatus === 'pending_price' ||
+    order.items.some((item) => item.pricePending === true)
+  );
+}
+
+function orderHasSandwiches(order: Order): boolean {
+  return order.items.some((item) => item.isSandwich === true);
+}
+
 interface AdminOrdersTabProps {
   orders: Order[];
 }
 
 export function AdminOrdersTab({ orders }: AdminOrdersTabProps) {
   const [searchQuery, setSearchQuery] = useState('');
-  const [statusFilter, setStatusFilter] = useState<OrderStatus | 'all'>('all');
+  const [statusFilter, setStatusFilter] = useState<
+    OrderStatus | 'all' | 'pending_price'
+  >('all');
   const [sortBy, setSortBy] = useState<'date_desc' | 'date_asc' | 'status'>('date_desc');
   const [selectedOrderId, setSelectedOrderId] = useState<string | null>(null);
   const [updatingId, setUpdatingId] = useState<string | null>(null);
   const [feedbackMsg, setFeedbackMsg] = useState<string | null>(null);
+  const [errorMsg, setErrorMsg] = useState<string | null>(null);
+
+  // Editable sandwich unit prices keyed by item index in selectedOrder.items
+  const [sandwichPrices, setSandwichPrices] = useState<Record<number, string>>({});
+  const [savingPrices, setSavingPrices] = useState(false);
 
   const selectedOrder = useMemo(
     () => orders.find((o) => o.id === selectedOrderId) ?? null,
     [orders, selectedOrderId]
   );
 
+  useEffect(() => {
+    if (!selectedOrder) {
+      setSandwichPrices({});
+      return;
+    }
+    const next: Record<number, string> = {};
+    selectedOrder.items.forEach((item, idx) => {
+      if (item.isSandwich) {
+        next[idx] = item.unitPrice !== null ? String(item.unitPrice) : '';
+      }
+    });
+    setSandwichPrices(next);
+    setErrorMsg(null);
+  }, [selectedOrder?.id, selectedOrder?.updatedAt]);
+
+  const pendingPriceOrdersCount = useMemo(
+    () =>
+      orders.filter(
+        (o) => o.status !== 'cancelled' && isOrderPendingPrice(o)
+      ).length,
+    [orders]
+  );
+
   const filteredOrders = useMemo(() => {
     const q = searchQuery.trim().toLowerCase();
     const list = orders.filter((order) => {
       const matchesStatus =
-        statusFilter === 'all' || order.status === statusFilter;
+        statusFilter === 'all'
+          ? true
+          : statusFilter === 'pending_price'
+          ? order.status !== 'cancelled' && isOrderPendingPrice(order)
+          : order.status === statusFilter;
       const matchesSearch =
         !q ||
         order.orderNumber.toLowerCase().includes(q) ||
         order.phone.toLowerCase().includes(q) ||
-        order.customerName.toLowerCase().includes(q);
+        order.customerName.toLowerCase().includes(q) ||
+        order.items.some((it) => it.name.toLowerCase().includes(q));
       return matchesStatus && matchesSearch;
     });
 
@@ -63,19 +121,109 @@ export function AdminOrdersTab({ orders }: AdminOrdersTabProps) {
     });
   }, [orders, searchQuery, statusFilter, sortBy]);
 
+  // Live preview of recalculated totals in modal when admin types sandwich prices
+  const pricingPreview = useMemo(() => {
+    if (!selectedOrder) return null;
+    let computedSub = 0;
+    let allPriced = true;
+    for (let idx = 0; idx < selectedOrder.items.length; idx += 1) {
+      const item = selectedOrder.items[idx];
+      if (!item.isSandwich) {
+        computedSub += item.lineTotal ?? 0;
+      } else {
+        const parsed = Number(sandwichPrices[idx]);
+        if (
+          sandwichPrices[idx]?.trim() &&
+          Number.isFinite(parsed) &&
+          parsed >= 50
+        ) {
+          computedSub += Math.round(parsed) * item.quantity;
+        } else {
+          allPriced = false;
+        }
+      }
+    }
+    return {
+      allPriced,
+      subtotal: computedSub,
+      total: allPriced ? computedSub + selectedOrder.deliveryFee : null,
+    };
+  }, [selectedOrder, sandwichPrices]);
+
   const handleChangeStatus = async (order: Order, nextStatus: OrderStatus) => {
     if (order.status === nextStatus) return;
+    if (
+      (nextStatus === 'confirmed' ||
+        nextStatus === 'shipped' ||
+        nextStatus === 'delivered') &&
+      isOrderPendingPrice(order)
+    ) {
+      setErrorMsg(
+        `الطلب ${order.orderNumber} ينتظر تحديد سعر السندويتش أولاً. افتح تفاصيل الطلب وأدخل السعر المتفق عليه مع الزبون ثم أكّد الطلب.`
+      );
+      setSelectedOrderId(order.id);
+      return;
+    }
+
     setUpdatingId(order.id);
     setFeedbackMsg(null);
+    setErrorMsg(null);
     try {
       await updateOrderStatus(order, nextStatus);
       setFeedbackMsg(
         `تم تحديث حالة الطلب ${order.orderNumber} إلى "${ORDER_STATUS_META[nextStatus].label}".`
       );
     } catch {
-      setFeedbackMsg('تعذر تحديث حالة الطلب. يرجى المحاولة مجدداً.');
+      setErrorMsg('تعذر تحديث حالة الطلب. يرجى المحاولة مجدداً.');
     } finally {
       setUpdatingId(null);
+    }
+  };
+
+  const handleSaveSandwichPrices = async (confirmOrder: boolean) => {
+    if (!selectedOrder) return;
+    const numericPrices: Record<number, number> = {};
+
+    for (let idx = 0; idx < selectedOrder.items.length; idx += 1) {
+      const item = selectedOrder.items[idx];
+      if (!item.isSandwich) continue;
+      const raw = (sandwichPrices[idx] ?? '').trim();
+      const parsed = Number(raw);
+      if (!raw || !Number.isFinite(parsed) || parsed < 50 || parsed > 100000) {
+        setErrorMsg(
+          `يرجى إدخال سعر صحيح (50 دج على الأقل) لصنف "${item.name}".`
+        );
+        return;
+      }
+      numericPrices[idx] = Math.round(parsed);
+    }
+
+    setSavingPrices(true);
+    setErrorMsg(null);
+    setFeedbackMsg(null);
+    try {
+      const updated = await updateOrderSandwichPrices(
+        selectedOrder,
+        numericPrices,
+        confirmOrder
+      );
+      setFeedbackMsg(
+        confirmOrder
+          ? `تم تحديد سعر السندويتشات وتحديث المجموع النهائي (${formatDzd(
+              updated.total ?? 0
+            )}) وتأكيد الطلب ${selectedOrder.orderNumber} بنجاح.`
+          : `تم حفظ أسعار السندويتشات وتحديث المجموع النهائي (${formatDzd(
+              updated.total ?? 0
+            )}) للطلب ${selectedOrder.orderNumber}.`
+      );
+    } catch (err) {
+      setErrorMsg(
+        err instanceof Error && !err.message.startsWith('{')
+          ? err.message
+          : 'تعذر حفظ أسعار السندويتشات. يرجى التحقق من القيم والمحاولة مجدداً.'
+      );
+    } finally {
+      setSavingPrices(false);
     }
   };
 
@@ -88,6 +236,9 @@ export function AdminOrdersTab({ orders }: AdminOrdersTabProps) {
           </h1>
           <p className="text-xs text-[#685658] mt-1 tabular-nums">
             إجمالي الطلبات المعروضة: {filteredOrders.length} من أصل {orders.length}
+            {pendingPriceOrdersCount > 0
+              ? ` · ${pendingPriceOrdersCount} بانتظار تحديد السعر`
+              : ''}
           </p>
         </div>
 
@@ -119,7 +270,7 @@ export function AdminOrdersTab({ orders }: AdminOrdersTabProps) {
             type="search"
             value={searchQuery}
             onChange={(e) => setSearchQuery(e.target.value)}
-            placeholder="ابحث برقم الطلب أو رقم الهاتف أو اسم الزبون..."
+            placeholder="ابحث برقم الطلب أو رقم الهاتف أو اسم الزبون أو نوع السندويتش..."
             className="w-full pr-10 pl-4 py-2.5 text-sm bg-[#FBF8F4] border border-[#E5D9CC] rounded-lg text-[#231417] focus:outline-none focus:border-[#5C111D]"
           />
         </div>
@@ -136,6 +287,19 @@ export function AdminOrdersTab({ orders }: AdminOrdersTabProps) {
           >
             الكل ({orders.length})
           </button>
+
+          <button
+            type="button"
+            onClick={() => setStatusFilter('pending_price')}
+            className={`px-3.5 py-1.5 text-xs font-semibold rounded-lg whitespace-nowrap shrink-0 cursor-pointer transition-colors tabular-nums border ${
+              statusFilter === 'pending_price'
+                ? 'bg-[#8E652A] text-white border-[#8E652A]'
+                : 'bg-[#FAF3E6] text-[#8E652A] border-[#E6CFA6] hover:bg-[#F3E4C6]'
+            }`}
+          >
+            بانتظار تحديد السعر ({pendingPriceOrdersCount})
+          </button>
+
           {ALL_STATUSES.map((st) => {
             const count = orders.filter((o) => o.status === st).length;
             const active = statusFilter === st;
@@ -163,6 +327,12 @@ export function AdminOrdersTab({ orders }: AdminOrdersTabProps) {
         </div>
       )}
 
+      {errorMsg && !selectedOrder && (
+        <div className="p-3.5 rounded-lg bg-[#FDF2F2] border border-[#F3C6C6] text-xs font-medium text-[#9B1C1C]">
+          {errorMsg}
+        </div>
+      )}
+
       {/* Orders Table */}
       <div className="bg-white border border-[#E5D9CC] rounded-xl overflow-hidden">
         {filteredOrders.length === 0 ? (
@@ -176,7 +346,7 @@ export function AdminOrdersTab({ orders }: AdminOrdersTabProps) {
                 <tr>
                   <th className="py-3.5 px-4 font-medium">رقم الطلب</th>
                   <th className="py-3.5 px-4 font-medium">الزبون والهاتف</th>
-                  <th className="py-3.5 px-4 font-medium">البلدية</th>
+                  <th className="py-3.5 px-4 font-medium">الأصناف</th>
                   <th className="py-3.5 px-4 font-medium">المجموع</th>
                   <th className="py-3.5 px-4 font-medium">الحالة</th>
                   <th className="py-3.5 px-4 font-medium">التاريخ</th>
@@ -186,16 +356,31 @@ export function AdminOrdersTab({ orders }: AdminOrdersTabProps) {
               <tbody className="divide-y divide-[#F0E6DB]">
                 {filteredOrders.map((order) => {
                   const meta = ORDER_STATUS_META[order.status];
+                  const awaitingPrice =
+                    order.status !== 'cancelled' && isOrderPendingPrice(order);
+                  const sandwichItems = order.items.filter((i) => i.isSandwich);
                   return (
                     <tr
                       key={order.id}
-                      className="hover:bg-[#FBF8F4] transition-colors"
+                      className={`transition-colors ${
+                        awaitingPrice
+                          ? 'bg-[#FFFDF8] hover:bg-[#FAF3E6]/60'
+                          : 'hover:bg-[#FBF8F4]'
+                      }`}
                     >
-                      <td
-                        className="py-3.5 px-4 font-bold text-[#231417] tabular-nums whitespace-nowrap"
-                        dir="ltr"
-                      >
-                        {order.orderNumber}
+                      <td className="py-3.5 px-4 whitespace-nowrap">
+                        <p
+                          className="font-bold text-[#231417] tabular-nums w-fit"
+                          dir="ltr"
+                        >
+                          {order.orderNumber}
+                        </p>
+                        {awaitingPrice && (
+                          <span className="inline-flex items-center gap-1 mt-1 px-2 py-0.5 text-[11px] font-semibold bg-[#FAF3E6] text-[#8E652A] border border-[#E6CFA6] rounded">
+                            <AlertTriangle className="w-3 h-3" />
+                            <span>بانتظار تحديد السعر</span>
+                          </span>
+                        )}
                       </td>
                       <td className="py-3.5 px-4">
                         <p className="font-medium text-[#231417]">
@@ -207,12 +392,43 @@ export function AdminOrdersTab({ orders }: AdminOrdersTabProps) {
                         >
                           {order.phone}
                         </p>
+                        <p className="text-[11px] text-[#8E652A]">
+                          {order.municipality}
+                        </p>
                       </td>
-                      <td className="py-3.5 px-4 text-[#4A3639]">
-                        {order.municipality}
+                      <td className="py-3.5 px-4 text-xs text-[#4A3639]">
+                        <p className="tabular-nums font-medium">
+                          {order.items.reduce((s, it) => s + it.quantity, 0)} صنف
+                        </p>
+                        {sandwichItems.length > 0 && (
+                          <p className="text-[11px] text-[#5C111D] mt-0.5">
+                            سندويتش:{' '}
+                            {sandwichItems
+                              .map(
+                                (s) =>
+                                  `${s.sandwichType ?? s.name} (×${s.quantity})`
+                              )
+                              .join('، ')}
+                          </p>
+                        )}
                       </td>
-                      <td className="py-3.5 px-4 font-bold text-[#5C111D] tabular-nums whitespace-nowrap">
-                        {formatDzd(order.total)}
+                      <td className="py-3.5 px-4 whitespace-nowrap">
+                        {order.total !== null ? (
+                          <span className="font-bold text-[#5C111D] tabular-nums">
+                            {formatDzd(order.total)}
+                          </span>
+                        ) : (
+                          <div>
+                            <span className="text-xs font-bold text-[#8E652A]">
+                              بانتظار التسعير
+                            </span>
+                            {order.subtotal !== null && (
+                              <p className="text-[11px] text-[#685658] tabular-nums">
+                                ثابت: {formatDzd(order.subtotal)}
+                              </p>
+                            )}
+                          </div>
+                        )}
                       </td>
                       <td className="py-3.5 px-4">
                         <select
@@ -241,10 +457,23 @@ export function AdminOrdersTab({ orders }: AdminOrdersTabProps) {
                         <button
                           type="button"
                           onClick={() => setSelectedOrderId(order.id)}
-                          className="inline-flex items-center gap-1.5 px-3 py-1.5 text-xs font-medium border border-[#E5D9CC] rounded-lg text-[#231417] hover:bg-[#F3ECE4] transition-colors cursor-pointer whitespace-nowrap"
+                          className={`inline-flex items-center gap-1.5 px-3 py-1.5 text-xs font-semibold rounded-lg border transition-colors cursor-pointer whitespace-nowrap ${
+                            awaitingPrice
+                              ? 'bg-[#5C111D] text-white border-[#5C111D] hover:bg-[#420A13]'
+                              : 'border-[#E5D9CC] text-[#231417] hover:bg-[#F3ECE4]'
+                          }`}
                         >
-                          <Eye className="w-3.5 h-3.5" />
-                          <span>التفاصيل</span>
+                          {awaitingPrice ? (
+                            <>
+                              <Wallet className="w-3.5 h-3.5" />
+                              <span>تحديد السعر</span>
+                            </>
+                          ) : (
+                            <>
+                              <Eye className="w-3.5 h-3.5" />
+                              <span>التفاصيل</span>
+                            </>
+                          )}
                         </button>
                       </td>
                     </tr>
@@ -256,7 +485,7 @@ export function AdminOrdersTab({ orders }: AdminOrdersTabProps) {
         )}
       </div>
 
-      {/* Order Details Modal */}
+      {/* Order Details & Sandwich Pricing Modal */}
       {selectedOrder && (
         <div
           className="fixed inset-0 z-50 flex items-center justify-center p-4 bg-[#231417]/55 backdrop-blur-[2px]"
@@ -265,15 +494,23 @@ export function AdminOrdersTab({ orders }: AdminOrdersTabProps) {
           aria-label="تفاصيل الطلب"
         >
           <div className="bg-white border border-[#E5D9CC] rounded-xl max-w-2xl w-full max-h-[90vh] overflow-y-auto shadow-2xl">
-            <div className="px-6 py-4 border-b border-[#E5D9CC] flex items-center justify-between sticky top-0 bg-white">
-              <div>
-                <p className="text-xs text-[#685658]">تفاصيل الطلب</p>
-                <h2
-                  className="text-xl font-bold text-[#5C111D] tabular-nums"
-                  dir="ltr"
-                >
-                  {selectedOrder.orderNumber}
-                </h2>
+            <div className="px-6 py-4 border-b border-[#E5D9CC] flex items-center justify-between sticky top-0 bg-white z-10">
+              <div className="flex flex-wrap items-center gap-2.5">
+                <div>
+                  <p className="text-xs text-[#685658]">تفاصيل الطلب</p>
+                  <h2
+                    className="text-xl font-bold text-[#5C111D] tabular-nums"
+                    dir="ltr"
+                  >
+                    {selectedOrder.orderNumber}
+                  </h2>
+                </div>
+                {isOrderPendingPrice(selectedOrder) && (
+                  <span className="inline-flex items-center gap-1 px-2.5 py-1 text-xs font-semibold bg-[#FAF3E6] text-[#8E652A] border border-[#E6CFA6] rounded-lg">
+                    <AlertTriangle className="w-3.5 h-3.5" />
+                    <span>ينتظر تحديد سعر السندويتش</span>
+                  </span>
+                )}
               </div>
               <button
                 type="button"
@@ -286,6 +523,12 @@ export function AdminOrdersTab({ orders }: AdminOrdersTabProps) {
             </div>
 
             <div className="p-6 space-y-6 text-sm">
+              {errorMsg && (
+                <div className="p-3.5 rounded-lg bg-[#FDF2F2] border border-[#F3C6C6] text-xs font-medium text-[#9B1C1C]">
+                  {errorMsg}
+                </div>
+              )}
+
               {/* Customer Info */}
               <div className="grid grid-cols-1 sm:grid-cols-2 gap-4 bg-[#FBF8F4] border border-[#E5D9CC] rounded-lg p-4">
                 <div>
@@ -295,7 +538,7 @@ export function AdminOrdersTab({ orders }: AdminOrdersTabProps) {
                   </p>
                 </div>
                 <div>
-                  <p className="text-xs text-[#685658]">رقم الهاتف</p>
+                  <p className="text-xs text-[#685658]">رقم الهاتف (للاتصال والاتفاق على السعر)</p>
                   <a
                     href={`tel:${selectedOrder.phone}`}
                     className="inline-flex items-center gap-1.5 font-semibold text-[#5C111D] hover:underline mt-0.5 tabular-nums"
@@ -332,35 +575,103 @@ export function AdminOrdersTab({ orders }: AdminOrdersTabProps) {
                 )}
               </div>
 
-              {/* Dishes Ordered */}
+              {/* Dishes & Sandwiches Ordered */}
               <div className="space-y-3">
-                <h3 className="font-semibold text-[#231417]">الأطباق المطلوبة</h3>
+                <h3 className="font-semibold text-[#231417]">
+                  الأطباق والسندويتشات المطلوبة
+                </h3>
                 <ul className="divide-y divide-[#F0E6DB] border border-[#E5D9CC] rounded-lg px-4">
-                  {selectedOrder.items.map((item, i) => (
-                    <li
-                      key={`${item.dishId}-${i}`}
-                      className="py-3 flex items-center justify-between gap-3"
-                    >
-                      <div>
-                        <p className="font-medium text-[#231417]">{item.name}</p>
-                        <p className="text-xs text-[#685658] tabular-nums">
-                          {item.quantity} × {formatDzd(item.unitPrice)}
-                        </p>
-                      </div>
-                      <span className="font-semibold text-[#231417] tabular-nums">
-                        {formatDzd(item.lineTotal)}
-                      </span>
-                    </li>
-                  ))}
+                  {selectedOrder.items.map((item, idx) => {
+                    const isSandwich = item.isSandwich === true;
+                    const enteredPrice = Number(sandwichPrices[idx]);
+                    const validEntered =
+                      isSandwich &&
+                      (sandwichPrices[idx] ?? '').trim() !== '' &&
+                      Number.isFinite(enteredPrice) &&
+                      enteredPrice >= 50;
+
+                    return (
+                      <li key={`${item.dishId}-${idx}`} className="py-3.5 space-y-2.5">
+                        <div className="flex items-start justify-between gap-3">
+                          <div>
+                            <div className="flex flex-wrap items-center gap-2">
+                              <p className="font-semibold text-[#231417]">
+                                {item.name}
+                              </p>
+                              {isSandwich && (
+                                <span className="px-2 py-0.5 text-[11px] font-semibold bg-[#F9EDEF] text-[#5C111D] border border-[#E4C2C7] rounded">
+                                  سندويتش · النوع: {item.sandwichType}
+                                </span>
+                              )}
+                            </div>
+                            <p className="text-xs text-[#685658] tabular-nums mt-0.5">
+                              {isSandwich
+                                ? `الكمية المطلوبة: ${item.quantity}`
+                                : `${item.quantity} × ${formatDzd(
+                                    item.unitPrice ?? 0
+                                  )}`}
+                            </p>
+                          </div>
+
+                          <span className="font-semibold text-[#231417] tabular-nums whitespace-nowrap">
+                            {isSandwich ? (
+                              validEntered ? (
+                                formatDzd(Math.round(enteredPrice) * item.quantity)
+                              ) : (
+                                <span className="text-xs text-[#8E652A]">
+                                  بانتظار السعر
+                                </span>
+                              )
+                            ) : (
+                              formatDzd(item.lineTotal ?? 0)
+                            )}
+                          </span>
+                        </div>
+
+                        {isSandwich && (
+                          <div className="flex flex-col sm:flex-row sm:items-center gap-2 bg-[#FAF3E6]/60 border border-[#E6CFA6] rounded-lg p-3">
+                            <label
+                              htmlFor={`sandwich-price-${idx}`}
+                              className="text-xs font-semibold text-[#7A541F] sm:flex-1"
+                            >
+                              سعر سندويتش ({item.sandwichType}) للوحدة الواحدة (دج):
+                            </label>
+                            <div className="flex items-center gap-2">
+                              <input
+                                id={`sandwich-price-${idx}`}
+                                type="number"
+                                min={50}
+                                max={100000}
+                                step={50}
+                                dir="ltr"
+                                value={sandwichPrices[idx] ?? ''}
+                                onChange={(e) =>
+                                  setSandwichPrices((prev) => ({
+                                    ...prev,
+                                    [idx]: e.target.value,
+                                  }))
+                                }
+                                placeholder="مثال: 450"
+                                className="w-32 px-3 py-1.5 text-sm text-right bg-white border border-[#D8C7B4] rounded-lg tabular-nums focus:outline-none focus:border-[#5C111D]"
+                              />
+                              <span className="text-xs text-[#685658]">دج</span>
+                            </div>
+                          </div>
+                        )}
+                      </li>
+                    );
+                  })}
                 </ul>
               </div>
 
-              {/* Totals */}
+              {/* Totals (Live Recalculated Preview for Sandwich Orders) */}
               <div className="space-y-2 border-t border-[#E5D9CC] pt-4">
                 <div className="flex justify-between">
-                  <span className="text-[#685658]">مجموع الأطباق</span>
+                  <span className="text-[#685658]">مجموع الأطباق والسندويتشات</span>
                   <span className="tabular-nums font-medium">
-                    {formatDzd(selectedOrder.subtotal)}
+                    {pricingPreview && pricingPreview.subtotal > 0
+                      ? formatDzd(pricingPreview.subtotal)
+                      : 'بانتظار تحديد السعر'}
                   </span>
                 </div>
                 <div className="flex justify-between">
@@ -371,11 +682,50 @@ export function AdminOrdersTab({ orders }: AdminOrdersTabProps) {
                 </div>
                 <div className="flex justify-between pt-2 border-t border-[#F0E6DB] text-base font-bold">
                   <span>المجموع النهائي (الدفع عند الاستلام)</span>
-                  <span className="text-[#5C111D] tabular-nums">
-                    {formatDzd(selectedOrder.total)}
-                  </span>
+                  {pricingPreview?.total !== null &&
+                  pricingPreview?.total !== undefined ? (
+                    <span className="text-[#5C111D] tabular-nums">
+                      {formatDzd(pricingPreview.total)}
+                    </span>
+                  ) : (
+                    <span className="text-sm text-[#8E652A]">
+                      أدخل أسعار السندويتشات لحساب المجموع النهائي
+                    </span>
+                  )}
                 </div>
               </div>
+
+              {/* Sandwich Pricing Save & Confirm Controls */}
+              {orderHasSandwiches(selectedOrder) && (
+                <div className="bg-[#FBF8F4] border border-[#E5D9CC] rounded-xl p-4 space-y-3">
+                  <p className="text-xs font-semibold text-[#231417]">
+                    اعتماد أسعار السندويتشات وتأكيد الطلب بعد الاتفاق مع الزبون
+                  </p>
+                  <div className="flex flex-col sm:flex-row gap-2.5">
+                    <button
+                      type="button"
+                      disabled={savingPrices}
+                      onClick={() => void handleSaveSandwichPrices(true)}
+                      className="flex-1 inline-flex items-center justify-center gap-2 py-2.5 px-4 bg-[#5C111D] text-white text-xs font-semibold rounded-lg hover:bg-[#420A13] disabled:opacity-60 transition-colors cursor-pointer"
+                    >
+                      <CheckCircle2 className="w-4 h-4" />
+                      <span>
+                        {savingPrices
+                          ? 'جاري الحفظ...'
+                          : 'حفظ السعر وتحديث المجموع وتأكيد الطلب'}
+                      </span>
+                    </button>
+                    <button
+                      type="button"
+                      disabled={savingPrices}
+                      onClick={() => void handleSaveSandwichPrices(false)}
+                      className="px-4 py-2.5 border border-[#5C111D] text-[#5C111D] text-xs font-semibold rounded-lg hover:bg-[#5C111D] hover:text-white disabled:opacity-60 transition-colors cursor-pointer"
+                    >
+                      حفظ السعر وتحديث المجموع فقط
+                    </button>
+                  </div>
+                </div>
+              )}
 
               {/* Status Action Buttons */}
               <div className="space-y-2.5 border-t border-[#E5D9CC] pt-4">
@@ -389,7 +739,7 @@ export function AdminOrdersTab({ orders }: AdminOrdersTabProps) {
                       <button
                         key={st}
                         type="button"
-                        disabled={updatingId === selectedOrder.id}
+                        disabled={updatingId === selectedOrder.id || savingPrices}
                         onClick={() => void handleChangeStatus(selectedOrder, st)}
                         className={`px-3.5 py-2 text-xs font-semibold rounded-lg border transition-colors cursor-pointer ${
                           active

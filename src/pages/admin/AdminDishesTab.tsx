@@ -1,5 +1,8 @@
 import {
+  AlertCircle,
+  CheckCircle2,
   Database,
+  FolderUp,
   ImagePlus,
   Pencil,
   Plus,
@@ -10,8 +13,10 @@ import {
 import { useMemo, useState, type ChangeEvent, type FormEvent } from 'react';
 import { DishImageFrame } from '../../components/DishImageFrame';
 import {
+  DEFAULT_SANDWICH_IMAGE_URL,
   DISH_CATEGORIES,
   PERMANENT_DISHES_SEED,
+  SANDWICH_CATEGORY,
 } from '../../constants/restaurant';
 import {
   createDish,
@@ -19,6 +24,7 @@ import {
   deleteDishImageFromR2,
   extractR2ImageKey,
   isValidDishImageUrl,
+  saveSandwichImageUrl,
   seedPermanentDishes,
   updateDish,
   updateDishImageUrl,
@@ -26,12 +32,19 @@ import {
 } from '../../services/restaurantApi';
 import type { Dish } from '../../types';
 import { formatDzd } from '../../utils/algiersTime';
+import {
+  hasDishImage,
+  matchDishImageFiles,
+  resolveDishImageUrl,
+  type DishFileMatchResult,
+} from '../../utils/dishImageMatcher';
 
 interface AdminDishesTabProps {
   dishes: Dish[];
+  sandwichImageUrl: string;
 }
 
-export function AdminDishesTab({ dishes }: AdminDishesTabProps) {
+export function AdminDishesTab({ dishes, sandwichImageUrl }: AdminDishesTabProps) {
   const [searchQuery, setSearchQuery] = useState('');
   const [categoryFilter, setCategoryFilter] = useState<string>('الكل');
   const [seeding, setSeeding] = useState(false);
@@ -55,15 +68,30 @@ export function AdminDishesTab({ dishes }: AdminDishesTabProps) {
   const [deleteTarget, setDeleteTarget] = useState<Dish | null>(null);
   const [deleting, setDeleting] = useState(false);
 
+  // Bulk Filename-to-Dish Matching Upload State
+  const [bulkMatch, setBulkMatch] = useState<DishFileMatchResult | null>(null);
+  const [bulkUploading, setBulkUploading] = useState(false);
+  const [bulkProgressText, setBulkProgressText] = useState<string | null>(null);
+  const [bulkErrors, setBulkErrors] = useState<string[]>([]);
+
+  // Single Shared Sandwich Photo Upload State
+  const [uploadingSandwichImg, setUploadingSandwichImg] = useState(false);
+  const [sandwichUploadPct, setSandwichUploadPct] = useState<number | null>(null);
+
   const existingIds = useMemo(() => new Set(dishes.map((d) => d.id)), [dishes]);
   const missingSeedCount = useMemo(
     () => PERMANENT_DISHES_SEED.filter((d) => !existingIds.has(d.id)).length,
     [existingIds]
   );
 
+  const picturedCount = useMemo(
+    () => dishes.filter((d) => hasDishImage(resolveDishImageUrl(d))).length,
+    [dishes]
+  );
+
   const filteredDishes = useMemo(() => {
     const q = searchQuery.trim().toLowerCase();
-    return dishes.filter((d) => {
+    const list = dishes.filter((d) => {
       const catOk = categoryFilter === 'الكل' || d.category === categoryFilter;
       const qOk =
         !q ||
@@ -71,7 +99,123 @@ export function AdminDishesTab({ dishes }: AdminDishesTabProps) {
         d.category.toLowerCase().includes(q);
       return catOk && qOk;
     });
+    const withImage: Dish[] = [];
+    const withoutImage: Dish[] = [];
+    for (const d of list) {
+      if (hasDishImage(resolveDishImageUrl(d))) {
+        withImage.push(d);
+      } else {
+        withoutImage.push(d);
+      }
+    }
+    return [...withImage, ...withoutImage];
   }, [dishes, searchQuery, categoryFilter]);
+
+  const handleBulkFilesSelected = (e: ChangeEvent<HTMLInputElement>) => {
+    const fileList = e.target.files;
+    if (!fileList || fileList.length === 0) return;
+    const files = Array.from(fileList);
+    const result = matchDishImageFiles(files, dishes);
+    setBulkMatch(result);
+    setBulkErrors([]);
+    setFeedback(null);
+    setErrorMsg(null);
+    e.target.value = '';
+  };
+
+  const handleUploadBulkMatched = async () => {
+    if (!bulkMatch) return;
+    const totalToUpload =
+      bulkMatch.matchedDishes.length + (bulkMatch.matchedSandwichFile ? 1 : 0);
+    if (totalToUpload === 0) return;
+
+    setBulkUploading(true);
+    setBulkErrors([]);
+    setFeedback(null);
+    setErrorMsg(null);
+
+    let completed = 0;
+    let succeeded = 0;
+    const failedMessages: string[] = [];
+
+    try {
+      for (const entry of bulkMatch.matchedDishes) {
+        completed += 1;
+        setBulkProgressText(
+          `جاري رفع "${entry.dish.name}" (${completed} من ${totalToUpload})...`
+        );
+        try {
+          const url = await uploadDishImage(entry.dish.id, entry.file);
+          await updateDishImageUrl(entry.dish.id, url);
+          succeeded += 1;
+        } catch (err) {
+          const msg = err instanceof Error ? err.message : 'فشل الرفع';
+          failedMessages.push(`${entry.file.name} ← ${entry.dish.name}: ${msg}`);
+        }
+      }
+
+      if (bulkMatch.matchedSandwichFile) {
+        completed += 1;
+        setBulkProgressText(
+          `جاري رفع صورة السندويتشات الموحدة (${completed} من ${totalToUpload})...`
+        );
+        try {
+          const url = await uploadDishImage(
+            'sandwiches_shared',
+            bulkMatch.matchedSandwichFile.file
+          );
+          await saveSandwichImageUrl(url);
+          succeeded += 1;
+        } catch (err) {
+          const msg = err instanceof Error ? err.message : 'فشل الرفع';
+          failedMessages.push(
+            `${bulkMatch.matchedSandwichFile.file.name} ← السندويتشات: ${msg}`
+          );
+        }
+      }
+
+      if (succeeded > 0) {
+        setFeedback(
+          `تم رفع وربط ${succeeded} صورة بنجاح بالجودة الأصلية ومزامنتها مع قائمة اليوم.`
+        );
+      }
+      if (failedMessages.length > 0) {
+        setBulkErrors(failedMessages);
+      } else {
+        setBulkMatch(null);
+      }
+    } finally {
+      setBulkUploading(false);
+      setBulkProgressText(null);
+    }
+  };
+
+  const handleUploadSandwichImage = async (e: ChangeEvent<HTMLInputElement>) => {
+    const file = e.target.files?.[0];
+    if (!file) return;
+    setUploadingSandwichImg(true);
+    setSandwichUploadPct(0);
+    setFeedback(null);
+    setErrorMsg(null);
+    try {
+      const url = await uploadDishImage('sandwiches_shared', file, (pct) => {
+        setSandwichUploadPct(pct);
+      });
+      await saveSandwichImageUrl(url);
+      setFeedback('تم تحديث صورة السندويتشات الموحدة بنجاح.');
+    } catch (err) {
+      const raw = err instanceof Error ? err.message : '';
+      setErrorMsg(
+        raw && !raw.startsWith('{')
+          ? raw
+          : 'تعذر رفع صورة السندويتشات حالياً. يرجى المحاولة مجدداً.'
+      );
+    } finally {
+      setUploadingSandwichImg(false);
+      setSandwichUploadPct(null);
+      e.target.value = '';
+    }
+  };
 
   const handleSeedLibrary = async () => {
     setSeeding(true);
@@ -253,7 +397,9 @@ export function AdminDishesTab({ dishes }: AdminDishesTabProps) {
             مكتبة الأطباق الدائمة
           </h1>
           <p className="text-xs text-[#685658] mt-1 tabular-nums">
-            إجمالي الأطباق المحفوظة في المكتبة: {dishes.length} طبق
+            إجمالي الأطباق: {dishes.length} طبق · أطباق بصور: {picturedCount} · دون صور:{' '}
+            {Math.max(0, dishes.length - picturedCount)} (الأطباق المصورة تظهر أولاً
+            للزبائن)
           </p>
         </div>
 
@@ -294,6 +440,186 @@ export function AdminDishesTab({ dishes }: AdminDishesTabProps) {
           {errorMsg}
         </div>
       )}
+
+      {/* Bulk Filename-to-Dish Matching & Shared Sandwich Image Panels */}
+      <div className="grid grid-cols-1 lg:grid-cols-12 gap-4">
+        {/* Bulk Auto-Match Panel */}
+        <div className="lg:col-span-8 bg-white border border-[#E5D9CC] rounded-xl p-5 space-y-4">
+          <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-3">
+            <div className="space-y-1">
+              <h2 className="font-display text-xl font-bold text-[#231417]">
+                ربط ورفع صور الأطباق تلقائياً حسب اسم الملف
+              </h2>
+              <p className="text-xs text-[#685658] leading-relaxed">
+                اختر صور الأطباق المسماة باسم كل طبق (مثل:{' '}
+                <span className="font-semibold text-[#231417]">شربة.jpg</span>،{' '}
+                <span className="font-semibold text-[#231417]">ضولمة_لحم.jpg</span>).
+                يتم الربط بالتطابق الدقيق لاسم الملف فقط دون تخمين، مع الحفاظ على
+                الجودة الأصلية للصورة.
+              </p>
+            </div>
+            <label className="inline-flex items-center justify-center gap-2 px-4 py-2.5 text-xs font-semibold border border-[#5C111D] text-[#5C111D] rounded-lg hover:bg-[#5C111D] hover:text-white transition-colors cursor-pointer whitespace-nowrap shrink-0">
+              <FolderUp className="w-4 h-4" />
+              <span>اختيار صور متعددة</span>
+              <input
+                type="file"
+                multiple
+                accept=".jpg,.jpeg,.png,.webp,image/jpeg,image/png,image/webp"
+                disabled={bulkUploading}
+                onChange={handleBulkFilesSelected}
+                className="sr-only"
+              />
+            </label>
+          </div>
+
+          {bulkMatch && (
+            <div className="border-t border-[#F0E6DB] pt-4 space-y-4">
+              <div className="flex flex-wrap items-center justify-between gap-2 text-xs">
+                <div className="flex flex-wrap items-center gap-3">
+                  <span className="inline-flex items-center gap-1.5 font-semibold text-[#1F6340]">
+                    <CheckCircle2 className="w-4 h-4" />
+                    <span>
+                      ملفات مطابقة:{' '}
+                      {bulkMatch.matchedDishes.length +
+                        (bulkMatch.matchedSandwichFile ? 1 : 0)}
+                    </span>
+                  </span>
+                  <span className="inline-flex items-center gap-1.5 font-medium text-[#8E652A]">
+                    <AlertCircle className="w-4 h-4" />
+                    <span>
+                      ملفات غير مطابقة (متجاهلة): {bulkMatch.unmatchedFiles.length}
+                    </span>
+                  </span>
+                </div>
+                <button
+                  type="button"
+                  disabled={bulkUploading}
+                  onClick={() => {
+                    setBulkMatch(null);
+                    setBulkErrors([]);
+                  }}
+                  className="text-[#685658] hover:text-[#231417] hover:underline cursor-pointer"
+                >
+                  إلغاء المعاينة
+                </button>
+              </div>
+
+              {(bulkMatch.matchedDishes.length > 0 ||
+                bulkMatch.matchedSandwichFile) && (
+                <div className="bg-[#FBF8F4] border border-[#E5D9CC] rounded-lg p-3 max-h-48 overflow-y-auto space-y-1.5 text-xs">
+                  {bulkMatch.matchedSandwichFile && (
+                    <div className="flex items-center justify-between gap-2 py-1 border-b border-[#F0E6DB]">
+                      <span className="text-[#4A3639] truncate">
+                        {bulkMatch.matchedSandwichFile.file.name}
+                      </span>
+                      <span className="font-semibold text-[#1F6340] shrink-0">
+                        ← صورة السندويتشات الموحدة
+                      </span>
+                    </div>
+                  )}
+                  {bulkMatch.matchedDishes.map((entry) => (
+                    <div
+                      key={entry.dish.id}
+                      className="flex items-center justify-between gap-2 py-1 border-b border-[#F0E6DB] last:border-b-0"
+                    >
+                      <span className="text-[#4A3639] truncate">
+                        {entry.file.name}
+                      </span>
+                      <span className="font-semibold text-[#1F6340] shrink-0">
+                        ← {entry.dish.name}
+                      </span>
+                    </div>
+                  ))}
+                </div>
+              )}
+
+              {bulkMatch.unmatchedFiles.length > 0 && (
+                <div className="bg-[#FAF3E6] border border-[#E6CFA6] rounded-lg p-3 max-h-36 overflow-y-auto space-y-1 text-xs text-[#7A541F]">
+                  <p className="font-semibold">
+                    ملفات لم يُعثر لها على تطابق دقيق (لن تُربط بأي طبق):
+                  </p>
+                  {bulkMatch.unmatchedFiles.map((item, idx) => (
+                    <p key={`${item.file.name}-${idx}`} className="truncate">
+                      • {item.file.name} — {item.reason}
+                    </p>
+                  ))}
+                </div>
+              )}
+
+              {bulkErrors.length > 0 && (
+                <div className="bg-[#FDF2F2] border border-[#F3C6C6] rounded-lg p-3 space-y-1 text-xs text-[#9B1C1C]">
+                  {bulkErrors.map((err, i) => (
+                    <p key={i}>• {err}</p>
+                  ))}
+                </div>
+              )}
+
+              {bulkProgressText && (
+                <p className="text-xs font-medium text-[#5C111D]">
+                  {bulkProgressText}
+                </p>
+              )}
+
+              {(bulkMatch.matchedDishes.length > 0 ||
+                bulkMatch.matchedSandwichFile) && (
+                <button
+                  type="button"
+                  disabled={bulkUploading}
+                  onClick={() => void handleUploadBulkMatched()}
+                  className="px-5 py-2.5 bg-[#5C111D] text-white text-xs font-semibold rounded-lg hover:bg-[#420A13] disabled:opacity-60 transition-colors cursor-pointer"
+                >
+                  {bulkUploading
+                    ? 'جاري الرفع والربط...'
+                    : `رفع وربط ${
+                        bulkMatch.matchedDishes.length +
+                        (bulkMatch.matchedSandwichFile ? 1 : 0)
+                      } صورة مطابقة بالجودة الأصلية`}
+                </button>
+              )}
+            </div>
+          )}
+        </div>
+
+        {/* Single Shared Sandwich Image Card */}
+        <div className="lg:col-span-4 bg-white border border-[#E5D9CC] rounded-xl p-5 flex flex-col justify-between gap-3">
+          <div className="space-y-2">
+            <p className="text-xs font-medium text-[#8E652A]">
+              {SANDWICH_CATEGORY} · صورة واحدة موحدة
+            </p>
+            <div className="rounded-lg overflow-hidden border border-[#E5D9CC]">
+              <DishImageFrame
+                imageUrl={sandwichImageUrl || DEFAULT_SANDWICH_IMAGE_URL}
+                dishName="صورة السندويتشات الموحدة"
+                category={SANDWICH_CATEGORY}
+                aspectClass="aspect-[16/9]"
+              />
+            </div>
+          </div>
+
+          <div className="space-y-1.5">
+            <label className="w-full inline-flex items-center justify-center gap-2 px-3 py-2 text-xs font-semibold border border-[#E5D9CC] text-[#231417] rounded-lg hover:bg-[#F3ECE4] transition-colors cursor-pointer">
+              <ImagePlus className="w-3.5 h-3.5" />
+              <span>
+                {uploadingSandwichImg
+                  ? sandwichUploadPct !== null && sandwichUploadPct > 0
+                    ? `جاري الرفع... ${sandwichUploadPct}%`
+                    : 'جاري الرفع...'
+                  : 'تغيير صورة السندويتشات'}
+              </span>
+              <input
+                type="file"
+                accept=".jpg,.jpeg,.png,.webp,image/jpeg,image/png,image/webp"
+                disabled={uploadingSandwichImg}
+                onChange={handleUploadSandwichImage}
+                className="sr-only"
+              />
+            </label>
+            <p className="text-[11px] text-[#685658]">
+              تُعرض هذه الصورة لجميع أنواع السندويتشات الـ 5.
+            </p>
+          </div>
+        </div>
+      </div>
 
       {/* Search & Category Filters */}
       <div className="bg-white border border-[#E5D9CC] rounded-xl p-4 space-y-3">
@@ -355,7 +681,7 @@ export function AdminDishesTab({ dishes }: AdminDishesTabProps) {
               className="bg-white border border-[#E5D9CC] rounded-xl overflow-hidden flex flex-col"
             >
               <DishImageFrame
-                imageUrl={dish.imageUrl}
+                imageUrl={resolveDishImageUrl(dish)}
                 dishName={dish.name}
                 category={dish.category}
                 aspectClass="aspect-[16/10]"

@@ -1,28 +1,57 @@
 import { Search, ShoppingBag, UtensilsCrossed } from 'lucide-react';
 import { useMemo, useState } from 'react';
 import { DishCard } from '../components/DishCard';
-import { DISH_CATEGORIES, RESTAURANT_ASSETS } from '../constants/restaurant';
+import { SandwichCard } from '../components/SandwichCard';
+import {
+  DISH_CATEGORIES,
+  RESTAURANT_ASSETS,
+  SANDWICH_CATEGORY,
+  SANDWICH_OPTIONS,
+} from '../constants/restaurant';
 import { useCart } from '../context/CartContext';
 import { useTodayMenu } from '../hooks/useTodayMenu';
 import { formatDateKeyArabic, formatDzd } from '../utils/algiersTime';
+import { hasDishImage } from '../utils/dishImageMatcher';
 
 export function MenuPage() {
-  const { dateKey, availableDishes, loading, error } = useTodayMenu();
-  const { itemCount, subtotal, openDrawer } = useCart();
+  const { dateKey, availableDishes, sandwichImageUrl, loading, error } =
+    useTodayMenu();
+  const { itemCount, subtotal, hasPendingPriceItems, openDrawer } = useCart();
   const [selectedCategory, setSelectedCategory] = useState<string>('الكل');
   const [searchQuery, setSearchQuery] = useState('');
 
-  // Only list categories that actually have available dishes today
+  // List Sandwiches + categories that actually have available dishes today
   const activeCategories = useMemo(() => {
     const present = new Set(availableDishes.map((d) => d.category));
     const ordered = DISH_CATEGORIES.filter((c) => present.has(c));
     const extras = Array.from(present).filter(
       (c) => !(DISH_CATEGORIES as readonly string[]).includes(c)
     );
-    return ['الكل', ...ordered, ...extras];
+    return ['الكل', SANDWICH_CATEGORY, ...ordered, ...extras];
   }, [availableDishes]);
 
+  const sandwichMatchesSearch = useMemo(() => {
+    const q = searchQuery.trim().toLowerCase();
+    if (!q) return true;
+    if (
+      SANDWICH_CATEGORY.includes(q) ||
+      'سندويتش'.includes(q) ||
+      'ساندويتش'.includes(q) ||
+      'سندويتشات'.includes(q)
+    ) {
+      return true;
+    }
+    return SANDWICH_OPTIONS.some(
+      (opt) => opt.type.includes(q) || opt.name.includes(q)
+    );
+  }, [searchQuery]);
+
+  const showSandwichCard =
+    (selectedCategory === 'الكل' || selectedCategory === SANDWICH_CATEGORY) &&
+    sandwichMatchesSearch;
+
   const filteredDishes = useMemo(() => {
+    if (selectedCategory === SANDWICH_CATEGORY) return [];
     const q = searchQuery.trim().toLowerCase();
     return availableDishes.filter((dish) => {
       const matchesCat =
@@ -35,21 +64,36 @@ export function MenuPage() {
     });
   }, [availableDishes, selectedCategory, searchQuery]);
 
-  // Group by category when viewing "الكل" and no search filter is active
-  const groupedDishes = useMemo(() => {
+  // Split dishes with images first, then dishes without images
+  const picturedFilteredDishes = useMemo(
+    () => filteredDishes.filter((d) => hasDishImage(d.imageUrl)),
+    [filteredDishes]
+  );
+
+  const unpicturedFilteredDishes = useMemo(
+    () => filteredDishes.filter((d) => !hasDishImage(d.imageUrl)),
+    [filteredDishes]
+  );
+
+  // Group unpictured dishes by category when viewing "الكل" and no search filter is active
+  const unpicturedCategoryGroups = useMemo(() => {
     if (selectedCategory !== 'الكل' || searchQuery.trim()) {
-      return [{ category: selectedCategory, items: filteredDishes }];
+      return unpicturedFilteredDishes.length > 0
+        ? [{ category: selectedCategory, items: unpicturedFilteredDishes }]
+        : [];
     }
-    const groups: { category: string; items: typeof filteredDishes }[] = [];
+    const groups: { category: string; items: typeof unpicturedFilteredDishes }[] = [];
     for (const cat of activeCategories) {
-      if (cat === 'الكل') continue;
-      const items = filteredDishes.filter((d) => d.category === cat);
+      if (cat === 'الكل' || cat === SANDWICH_CATEGORY) continue;
+      const items = unpicturedFilteredDishes.filter((d) => d.category === cat);
       if (items.length > 0) {
         groups.push({ category: cat, items });
       }
     }
     return groups;
-  }, [activeCategories, filteredDishes, selectedCategory, searchQuery]);
+  }, [activeCategories, unpicturedFilteredDishes, selectedCategory, searchQuery]);
+
+  const hasAnyVisibleResult = showSandwichCard || filteredDishes.length > 0;
 
   return (
     <div className="bg-[#FBF8F4] min-h-[75vh] pb-20">
@@ -69,18 +113,16 @@ export function MenuPage() {
               </p>
             </div>
 
-            {availableDishes.length > 0 && (
-              <div className="w-full md:w-72 relative">
-                <Search className="w-4 h-4 text-[#685658] absolute right-3.5 top-1/2 -translate-y-1/2 pointer-events-none" />
-                <input
-                  type="search"
-                  value={searchQuery}
-                  onChange={(e) => setSearchQuery(e.target.value)}
-                  placeholder="ابحث عن طبق..."
-                  className="w-full pr-10 pl-4 py-2.5 text-sm bg-[#FBF8F4] border border-[#E5D9CC] rounded-lg text-[#231417] placeholder:text-[#8F7D7F] focus:outline-none focus:border-[#5C111D]"
-                />
-              </div>
-            )}
+            <div className="w-full md:w-72 relative">
+              <Search className="w-4 h-4 text-[#685658] absolute right-3.5 top-1/2 -translate-y-1/2 pointer-events-none" />
+              <input
+                type="search"
+                value={searchQuery}
+                onChange={(e) => setSearchQuery(e.target.value)}
+                placeholder="ابحث عن طبق أو سندويتش..."
+                className="w-full pr-10 pl-4 py-2.5 text-sm bg-[#FBF8F4] border border-[#E5D9CC] rounded-lg text-[#231417] placeholder:text-[#8F7D7F] focus:outline-none focus:border-[#5C111D]"
+              />
+            </div>
           </div>
 
           {/* Interactive Category Filter Bar */}
@@ -138,22 +180,7 @@ export function MenuPage() {
               </div>
             ))}
           </div>
-        ) : availableDishes.length === 0 ? (
-          <div className="bg-white border border-[#E5D9CC] rounded-xl p-12 text-center max-w-xl mx-auto my-8">
-            <img
-              src={RESTAURANT_ASSETS.logo}
-              alt="مطعم ريان"
-              className="w-20 h-20 rounded-full object-cover mx-auto mb-5 border border-[#DFC394]"
-            />
-            <h2 className="font-display text-3xl font-bold text-[#231417] mb-3">
-              لم يتم نشر قائمة اليوم بعد
-            </h2>
-            <p className="text-sm text-[#685658] leading-relaxed">
-              تبدأ قائمة كل يوم فارغة في مطعم ريان حتى يتم اعتماد ونشر الأطباق
-              المتوفرة من طرف الإدارة. يرجى العودة بعد قليل للاطلاع على أطباق اليوم.
-            </p>
-          </div>
-        ) : filteredDishes.length === 0 ? (
+        ) : !hasAnyVisibleResult ? (
           <div className="bg-white border border-[#E5D9CC] rounded-xl p-10 text-center max-w-lg mx-auto">
             <UtensilsCrossed className="w-8 h-8 text-[#B48642] mx-auto mb-3" />
             <h2 className="font-display text-2xl font-bold text-[#231417] mb-2">
@@ -175,7 +202,76 @@ export function MenuPage() {
           </div>
         ) : (
           <div className="space-y-12">
-            {groupedDishes.map((group) => (
+            {/* 1. Pictured Dishes Always Appear First */}
+            {picturedFilteredDishes.length > 0 && (
+              <div className="space-y-5">
+                <div className="flex items-baseline justify-between border-b border-[#E5D9CC] pb-2.5">
+                  <h2 className="font-display text-2xl sm:text-3xl font-bold text-[#5C111D]">
+                    {selectedCategory === 'الكل' && !searchQuery.trim()
+                      ? 'أطباق اليوم بالصور'
+                      : selectedCategory === 'الكل'
+                      ? 'نتائج البحث'
+                      : selectedCategory}
+                  </h2>
+                  <span className="text-xs text-[#685658] tabular-nums">
+                    {picturedFilteredDishes.length} طبق متوفر
+                  </span>
+                </div>
+
+                <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-3 gap-6">
+                  {picturedFilteredDishes.map((dish) => (
+                    <DishCard key={dish.id} dish={dish} />
+                  ))}
+                  {showSandwichCard && selectedCategory === 'الكل' && (
+                    <SandwichCard imageUrl={sandwichImageUrl} />
+                  )}
+                </div>
+              </div>
+            )}
+
+            {/* 2. Sandwiches Section (when not already combined above) */}
+            {showSandwichCard &&
+              (picturedFilteredDishes.length === 0 ||
+                selectedCategory === SANDWICH_CATEGORY) && (
+                <div className="space-y-5">
+                  <div className="flex items-baseline justify-between border-b border-[#E5D9CC] pb-2.5">
+                    <h2 className="font-display text-2xl sm:text-3xl font-bold text-[#5C111D]">
+                      {SANDWICH_CATEGORY}
+                    </h2>
+                    <span className="text-xs text-[#685658] tabular-nums">
+                      5 أنواع متوفرة
+                    </span>
+                  </div>
+
+                  <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-3 gap-6">
+                    <SandwichCard imageUrl={sandwichImageUrl} />
+                  </div>
+                </div>
+              )}
+
+            {/* 3. Notice if today's regular menu has not been published yet */}
+            {availableDishes.length === 0 &&
+              selectedCategory !== SANDWICH_CATEGORY &&
+              !searchQuery.trim() && (
+                <div className="bg-white border border-[#E5D9CC] rounded-xl p-10 text-center max-w-xl mx-auto">
+                  <img
+                    src={RESTAURANT_ASSETS.logo}
+                    alt="مطعم ريان"
+                    className="w-16 h-16 rounded-full object-cover mx-auto mb-4 border border-[#DFC394]"
+                  />
+                  <h2 className="font-display text-2xl font-bold text-[#231417] mb-2">
+                    أطباق قائمة اليوم قيد النشر
+                  </h2>
+                  <p className="text-sm text-[#685658] leading-relaxed">
+                    لم يتم نشر أطباق قائمة اليوم بعد، ويمكنكم حالياً طلب
+                    السندويتشات أعلاه أو العودة بعد قليل للاطلاع على بقية أطباق
+                    اليوم.
+                  </p>
+                </div>
+              )}
+
+            {/* 4. Dishes Without Images Appear After Pictured Dishes */}
+            {unpicturedCategoryGroups.map((group) => (
               <div key={group.category} className="space-y-5">
                 <div className="flex items-baseline justify-between border-b border-[#E5D9CC] pb-2.5">
                   <h2 className="font-display text-2xl sm:text-3xl font-bold text-[#5C111D]">
@@ -210,7 +306,11 @@ export function MenuPage() {
               <span>عرض السلة ({itemCount})</span>
             </span>
             <span className="tabular-nums text-[#F4D9A6]">
-              {formatDzd(subtotal)}
+              {hasPendingPriceItems
+                ? subtotal > 0
+                  ? `${formatDzd(subtotal)} + السندويتشات`
+                  : 'السعر بعد التأكيد'
+                : formatDzd(subtotal)}
             </span>
           </button>
         </div>

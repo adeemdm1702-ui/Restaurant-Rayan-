@@ -34,9 +34,15 @@ export function AdminOverviewTab({
     (o) => o.status === 'confirmed' || o.status === 'shipped'
   ).length;
   const completedCount = orders.filter((o) => o.status === 'delivered').length;
+  const pendingPriceCount = orders.filter(
+    (o) =>
+      o.status !== 'cancelled' &&
+      (o.pricingStatus === 'pending_price' ||
+        o.items.some((it) => it.pricePending === true))
+  ).length;
   const totalSales = orders
     .filter((o) => o.status !== 'cancelled')
-    .reduce((sum, o) => sum + o.total, 0);
+    .reduce((sum, o) => sum + (o.total ?? 0), 0);
 
   const todayAvailableCount = todayMenu?.items
     ? Object.values(todayMenu.items).filter((i) => i.available).length
@@ -114,6 +120,23 @@ export function AdminOverviewTab({
         </div>
       </div>
 
+      {/* Pending Price Alert Banner */}
+      {pendingPriceCount > 0 && (
+        <div className="bg-[#FAF3E6] border border-[#E6CFA6] rounded-xl p-4 flex flex-col sm:flex-row sm:items-center justify-between gap-3">
+          <p className="text-xs sm:text-sm font-semibold text-[#7A541F]">
+            يوجد حالياً {pendingPriceCount} طلب سندويتشات ينتظر تحديد السعر والاتصال
+            بالزبون لتأكيده.
+          </p>
+          <button
+            type="button"
+            onClick={() => onNavigateTab('orders')}
+            className="px-4 py-2 text-xs font-semibold bg-[#8E652A] text-white rounded-lg hover:bg-[#735121] transition-colors whitespace-nowrap shrink-0 cursor-pointer"
+          >
+            مراجعة وتحديد الأسعار
+          </button>
+        </div>
+      )}
+
       {/* Today's Menu Status Banner */}
       <div className="bg-white border border-[#E5D9CC] rounded-xl p-5 flex flex-col sm:flex-row sm:items-center justify-between gap-4">
         <div className="space-y-1">
@@ -190,7 +213,13 @@ export function AdminOverviewTab({
                         {order.municipality}
                       </td>
                       <td className="py-3 px-4 font-semibold text-[#5C111D] tabular-nums whitespace-nowrap">
-                        {formatDzd(order.total)}
+                        {order.total !== null ? (
+                          formatDzd(order.total)
+                        ) : (
+                          <span className="text-xs text-[#8E652A]">
+                            بانتظار تحديد السعر
+                          </span>
+                        )}
                       </td>
                       <td className="py-3 px-4">
                         <span

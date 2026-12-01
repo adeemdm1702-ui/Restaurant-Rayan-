@@ -139,13 +139,17 @@
           "description": "Verified order line items (1 to 15 items)."
         },
         "subtotal": {
-          "type": "number"
+          "type": ["number", "null"]
         },
         "deliveryFee": {
           "type": "number"
         },
         "total": {
-          "type": "number"
+          "type": ["number", "null"]
+        },
+        "pricingStatus": {
+          "type": "string",
+          "enum": ["priced", "pending_price"]
         },
         "paymentMethod": {
           "type": "string",
@@ -215,13 +219,17 @@
           "description": "Non-PII item names, quantities, and totals (1 to 15 items)."
         },
         "subtotal": {
-          "type": "number"
+          "type": ["number", "null"]
         },
         "deliveryFee": {
           "type": "number"
         },
         "total": {
-          "type": "number"
+          "type": ["number", "null"]
+        },
+        "pricingStatus": {
+          "type": "string",
+          "enum": ["priced", "pending_price"]
         },
         "paymentMethod": {
           "type": "string",
@@ -270,6 +278,22 @@
         }
       },
       "required": ["email", "role", "createdAt"]
+    },
+    "SandwichSettings": {
+      "title": "SandwichSettings",
+      "description": "Shared sandwich card image configuration.",
+      "type": "object",
+      "properties": {
+        "imageUrl": {
+          "type": "string",
+          "maxLength": 2000
+        },
+        "updatedAt": {
+          "type": "string",
+          "format": "date-time"
+        }
+      },
+      "required": ["imageUrl", "updatedAt"]
     }
   },
   "firestore": {
@@ -288,6 +312,10 @@
     "/orderTracking/{trackingKey}": {
       "schema": { "$ref": "#/entities/OrderTracking" },
       "description": "Zero-PII order status projection accessible only by exact orderNumber + phone hash."
+    },
+    "/settings/{settingId}": {
+      "schema": { "$ref": "#/entities/SandwichSettings" },
+      "description": "Shared storefront settings including the single shared sandwich image."
     },
     "/admins/{uid}": {
       "schema": { "$ref": "#/entities/AdminUser" },
