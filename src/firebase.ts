@@ -2,11 +2,54 @@ import { initializeApp } from 'firebase/app';
 import { getAuth, GoogleAuthProvider } from 'firebase/auth';
 import { doc, getDocFromServer, getFirestore } from 'firebase/firestore';
 import { getStorage } from 'firebase/storage';
-import firebaseConfig from '../firebase-applet-config.json';
+
+interface FirebaseAppletConfig {
+  projectId?: string;
+  appId?: string;
+  apiKey?: string;
+  authDomain?: string;
+  firestoreDatabaseId?: string;
+  storageBucket?: string;
+  messagingSenderId?: string;
+}
+
+const configModules = import.meta.glob<FirebaseAppletConfig>(
+  '../firebase-applet-config*.json',
+  { eager: true, import: 'default' }
+);
+const fileConfig = configModules['../firebase-applet-config.json'];
+
+const firebaseConfig = {
+  apiKey: fileConfig?.apiKey || import.meta.env.VITE_FIREBASE_API_KEY || '',
+  authDomain:
+    fileConfig?.authDomain || import.meta.env.VITE_FIREBASE_AUTH_DOMAIN || '',
+  projectId:
+    fileConfig?.projectId || import.meta.env.VITE_FIREBASE_PROJECT_ID || '',
+  storageBucket:
+    fileConfig?.storageBucket ||
+    import.meta.env.VITE_FIREBASE_STORAGE_BUCKET ||
+    '',
+  messagingSenderId:
+    fileConfig?.messagingSenderId ||
+    import.meta.env.VITE_FIREBASE_MESSAGING_SENDER_ID ||
+    '',
+  appId: fileConfig?.appId || import.meta.env.VITE_FIREBASE_APP_ID || '',
+};
+
+const firestoreDatabaseId =
+  fileConfig?.firestoreDatabaseId ||
+  import.meta.env.VITE_FIREBASE_DATABASE_ID ||
+  '';
+
+export const isFirebaseConfigured = Boolean(
+  firebaseConfig.apiKey && firebaseConfig.projectId
+);
 
 const app = initializeApp(firebaseConfig);
 
-export const db = getFirestore(app, firebaseConfig.firestoreDatabaseId);
+export const db = firestoreDatabaseId
+  ? getFirestore(app, firestoreDatabaseId)
+  : getFirestore(app);
 export const auth = getAuth(app);
 export const storage = getStorage(app);
 export const googleProvider = new GoogleAuthProvider();
@@ -65,6 +108,10 @@ export function handleFirestoreError(
 }
 
 async function testConnection() {
+  if (!isFirebaseConfigured) {
+    console.error('Firebase configuration is missing. Provide firebase-applet-config.json or VITE_FIREBASE_* environment variables.');
+    return;
+  }
   try {
     await getDocFromServer(doc(db, 'test', 'connection'));
   } catch (error) {
