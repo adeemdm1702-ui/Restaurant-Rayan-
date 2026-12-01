@@ -1,0 +1,558 @@
+import {
+  Database,
+  ImagePlus,
+  Pencil,
+  Plus,
+  Search,
+  Trash2,
+  X,
+} from 'lucide-react';
+import { useMemo, useState, type ChangeEvent, type FormEvent } from 'react';
+import { DishImageFrame } from '../../components/DishImageFrame';
+import {
+  DISH_CATEGORIES,
+  PERMANENT_DISHES_SEED,
+} from '../../constants/restaurant';
+import {
+  createDish,
+  deleteDish,
+  seedPermanentDishes,
+  updateDish,
+  uploadDishImage,
+} from '../../services/restaurantApi';
+import type { Dish } from '../../types';
+import { formatDzd } from '../../utils/algiersTime';
+
+interface AdminDishesTabProps {
+  dishes: Dish[];
+}
+
+export function AdminDishesTab({ dishes }: AdminDishesTabProps) {
+  const [searchQuery, setSearchQuery] = useState('');
+  const [categoryFilter, setCategoryFilter] = useState<string>('الكل');
+  const [seeding, setSeeding] = useState(false);
+  const [feedback, setFeedback] = useState<string | null>(null);
+  const [errorMsg, setErrorMsg] = useState<string | null>(null);
+
+  // Add / Edit Modal State
+  const [modalOpen, setModalOpen] = useState(false);
+  const [editingDish, setEditingDish] = useState<Dish | null>(null);
+  const [name, setName] = useState('');
+  const [price, setPrice] = useState('');
+  const [category, setCategory] = useState<string>(DISH_CATEGORIES[0]);
+  const [imageUrl, setImageUrl] = useState('');
+  const [uploadingImage, setUploadingImage] = useState(false);
+  const [saving, setSaving] = useState(false);
+
+  // Delete Confirmation Modal State
+  const [deleteTarget, setDeleteTarget] = useState<Dish | null>(null);
+  const [deleting, setDeleting] = useState(false);
+
+  const existingIds = useMemo(() => new Set(dishes.map((d) => d.id)), [dishes]);
+  const missingSeedCount = useMemo(
+    () => PERMANENT_DISHES_SEED.filter((d) => !existingIds.has(d.id)).length,
+    [existingIds]
+  );
+
+  const filteredDishes = useMemo(() => {
+    const q = searchQuery.trim().toLowerCase();
+    return dishes.filter((d) => {
+      const catOk = categoryFilter === 'الكل' || d.category === categoryFilter;
+      const qOk =
+        !q ||
+        d.name.toLowerCase().includes(q) ||
+        d.category.toLowerCase().includes(q);
+      return catOk && qOk;
+    });
+  }, [dishes, searchQuery, categoryFilter]);
+
+  const handleSeedLibrary = async () => {
+    setSeeding(true);
+    setFeedback(null);
+    setErrorMsg(null);
+    try {
+      const added = await seedPermanentDishes(existingIds);
+      setFeedback(
+        added > 0
+          ? `تم تحميل ${added} طبقاً إلى مكتبة الأطباق الدائمة بنجاح. (لم يُنشر أي طبق تلقائياً في قائمة اليوم).`
+          : 'جميع أطباق المكتبة الدائمة الـ 37 موجودة بالفعل.'
+      );
+    } catch {
+      setErrorMsg('تعذر تحميل مكتبة الأطباق الدائمة. يرجى التحقق من الاتصال.');
+    } finally {
+      setSeeding(false);
+    }
+  };
+
+  const openAddModal = () => {
+    setEditingDish(null);
+    setName('');
+    setPrice('');
+    setCategory(DISH_CATEGORIES[0]);
+    setImageUrl('');
+    setErrorMsg(null);
+    setModalOpen(true);
+  };
+
+  const openEditModal = (dish: Dish) => {
+    setEditingDish(dish);
+    setName(dish.name);
+    setPrice(String(dish.price));
+    setCategory(dish.category);
+    setImageUrl(dish.imageUrl || '');
+    setErrorMsg(null);
+    setModalOpen(true);
+  };
+
+  const handleFileUpload = async (e: ChangeEvent<HTMLInputElement>) => {
+    const file = e.target.files?.[0];
+    if (!file) return;
+    setUploadingImage(true);
+    setErrorMsg(null);
+    try {
+      const targetId = editingDish?.id ?? `new_${Date.now()}`;
+      const url = await uploadDishImage(targetId, file);
+      setImageUrl(url);
+      setFeedback('تم رفع صورة الطبق بنجاح.');
+    } catch (err) {
+      const raw = err instanceof Error ? err.message : '';
+      if (raw.includes('storage/unauthorized') || raw.includes('storage/')) {
+        setErrorMsg(
+          'تعذر الرفع إلى Firebase Storage. تأكد من تفعيل خدمة Storage وتطبيق ملف storage.rules في Firebase Console، أو أدخل رابط صورة HTTPS مباشرة.'
+        );
+      } else {
+        setErrorMsg(raw || 'تعذر رفع الصورة. يرجى المحاولة بصورة أخرى.');
+      }
+    } finally {
+      setUploadingImage(false);
+      e.target.value = '';
+    }
+  };
+
+  const handleSaveDish = async (e: FormEvent) => {
+    e.preventDefault();
+    const numericPrice = Number(price);
+    if (!name.trim() || !Number.isFinite(numericPrice) || numericPrice < 50) {
+      setErrorMsg('يرجى إدخال اسم طبق صحيح وسعر لا يقل عن 50 دج.');
+      return;
+    }
+
+    setSaving(true);
+    setErrorMsg(null);
+    setFeedback(null);
+    try {
+      if (editingDish) {
+        await updateDish(editingDish.id, {
+          name,
+          price: numericPrice,
+          category,
+          imageUrl,
+          sortOrder: editingDish.sortOrder,
+        });
+        setFeedback(`تم تحديث طبق "${name.trim()}" بنجاح.`);
+      } else {
+        const nextSort =
+          dishes.length > 0
+            ? Math.max(...dishes.map((d) => d.sortOrder || 0)) + 1
+            : 1;
+        await createDish({
+          name,
+          price: numericPrice,
+          category,
+          imageUrl,
+          sortOrder: nextSort,
+        });
+        setFeedback(`تمت إضافة طبق "${name.trim()}" إلى المكتبة الدائمة.`);
+      }
+      setModalOpen(false);
+    } catch (err) {
+      setErrorMsg(
+        err instanceof Error && !err.message.startsWith('{')
+          ? err.message
+          : 'تعذر حفظ الطبق. يرجى التحقق من البيانات.'
+      );
+    } finally {
+      setSaving(false);
+    }
+  };
+
+  const handleConfirmDelete = async () => {
+    if (!deleteTarget) return;
+    setDeleting(true);
+    setErrorMsg(null);
+    setFeedback(null);
+    try {
+      await deleteDish(deleteTarget.id);
+      setFeedback(`تم حذف طبق "${deleteTarget.name}" من المكتبة الدائمة.`);
+      setDeleteTarget(null);
+    } catch {
+      setErrorMsg('تعذر حذف الطبق حالياً.');
+    } finally {
+      setDeleting(false);
+    }
+  };
+
+  return (
+    <div className="space-y-6">
+      {/* Header */}
+      <div className="flex flex-col sm:flex-row sm:items-end justify-between gap-4">
+        <div>
+          <h1 className="font-display text-3xl font-bold text-[#231417]">
+            مكتبة الأطباق الدائمة
+          </h1>
+          <p className="text-xs text-[#685658] mt-1 tabular-nums">
+            إجمالي الأطباق المحفوظة في المكتبة: {dishes.length} طبق
+          </p>
+        </div>
+
+        <div className="flex flex-wrap items-center gap-2.5">
+          {missingSeedCount > 0 && (
+            <button
+              type="button"
+              disabled={seeding}
+              onClick={() => void handleSeedLibrary()}
+              className="inline-flex items-center gap-2 px-4 py-2.5 text-xs font-semibold border border-[#B48642] bg-[#FAF3E6] text-[#8E652A] rounded-lg hover:bg-[#F3E4C6] disabled:opacity-60 transition-colors cursor-pointer"
+            >
+              <Database className="w-4 h-4" />
+              <span>
+                {seeding
+                  ? 'جاري تحميل المكتبة...'
+                  : `تحميل مكتبة الـ 37 طبقاً الرسمية (${missingSeedCount} متبقي)`}
+              </span>
+            </button>
+          )}
+          <button
+            type="button"
+            onClick={openAddModal}
+            className="inline-flex items-center gap-2 px-4 py-2.5 text-xs font-semibold bg-[#5C111D] text-white rounded-lg hover:bg-[#420A13] transition-colors cursor-pointer"
+          >
+            <Plus className="w-4 h-4" />
+            <span>إضافة طبق جديد</span>
+          </button>
+        </div>
+      </div>
+
+      {feedback && (
+        <div className="p-3.5 rounded-lg bg-[#EDF7F1] border border-[#C0E2CE] text-xs font-medium text-[#1F6340]">
+          {feedback}
+        </div>
+      )}
+      {errorMsg && !modalOpen && (
+        <div className="p-3.5 rounded-lg bg-[#FDF2F2] border border-[#F3C6C6] text-xs font-medium text-[#9B1C1C]">
+          {errorMsg}
+        </div>
+      )}
+
+      {/* Search & Category Filters */}
+      <div className="bg-white border border-[#E5D9CC] rounded-xl p-4 space-y-3">
+        <div className="relative">
+          <Search className="w-4 h-4 text-[#685658] absolute right-3.5 top-1/2 -translate-y-1/2 pointer-events-none" />
+          <input
+            type="search"
+            value={searchQuery}
+            onChange={(e) => setSearchQuery(e.target.value)}
+            placeholder="ابحث بالاسم أو التصنيف..."
+            className="w-full pr-10 pl-4 py-2.5 text-sm bg-[#FBF8F4] border border-[#E5D9CC] rounded-lg focus:outline-none focus:border-[#5C111D]"
+          />
+        </div>
+        <div className="flex items-center gap-2 overflow-x-auto pb-1">
+          {['الكل', ...DISH_CATEGORIES].map((cat) => (
+            <button
+              key={cat}
+              type="button"
+              onClick={() => setCategoryFilter(cat)}
+              className={`px-3 py-1.5 text-xs font-medium rounded-lg whitespace-nowrap shrink-0 cursor-pointer transition-colors ${
+                categoryFilter === cat
+                  ? 'bg-[#5C111D] text-white'
+                  : 'bg-[#F3ECE4] text-[#4A3639] hover:bg-[#E8DDD0]'
+              }`}
+            >
+              {cat}
+            </button>
+          ))}
+        </div>
+      </div>
+
+      {/* Dishes Grid */}
+      {dishes.length === 0 ? (
+        <div className="bg-white border border-[#E5D9CC] rounded-xl p-10 text-center space-y-4">
+          <h2 className="font-display text-2xl font-bold text-[#231417]">
+            مكتبة الأطباق الدائمة جاهزة للتهيئة
+          </h2>
+          <p className="text-sm text-[#685658] max-w-md mx-auto">
+            يمكنك تحميل جميع الأطباق الـ 37 المعتمدة لمطعم ريان بأسعارها الرسمية
+            بنقرة واحدة، ثم رفع صورك الحقيقية لكل طبق لاحقاً.
+          </p>
+          <button
+            type="button"
+            disabled={seeding}
+            onClick={() => void handleSeedLibrary()}
+            className="inline-flex items-center gap-2 px-5 py-3 text-sm font-semibold bg-[#5C111D] text-white rounded-lg hover:bg-[#420A13] transition-colors cursor-pointer"
+          >
+            <Database className="w-4 h-4" />
+            <span>
+              {seeding ? 'جاري التحميل...' : 'تحميل الـ 37 طبقاً الرسمية الآن'}
+            </span>
+          </button>
+        </div>
+      ) : (
+        <div className="grid grid-cols-1 sm:grid-cols-2 xl:grid-cols-3 gap-4">
+          {filteredDishes.map((dish) => (
+            <article
+              key={dish.id}
+              className="bg-white border border-[#E5D9CC] rounded-xl overflow-hidden flex flex-col"
+            >
+              <DishImageFrame
+                imageUrl={dish.imageUrl}
+                dishName={dish.name}
+                category={dish.category}
+                aspectClass="aspect-[16/10]"
+              />
+              <div className="p-4 flex-1 flex flex-col justify-between gap-3">
+                <div>
+                  <p className="text-xs text-[#8E652A]">{dish.category}</p>
+                  <h3 className="text-base font-semibold text-[#231417] mt-0.5">
+                    {dish.name}
+                  </h3>
+                  <p className="text-sm font-bold text-[#5C111D] tabular-nums mt-1">
+                    {formatDzd(dish.price)}
+                  </p>
+                </div>
+
+                <div className="pt-3 border-t border-[#F0E6DB] flex items-center justify-between gap-2">
+                  <button
+                    type="button"
+                    onClick={() => openEditModal(dish)}
+                    className="flex-1 inline-flex items-center justify-center gap-1.5 px-3 py-2 text-xs font-medium border border-[#E5D9CC] rounded-lg text-[#231417] hover:bg-[#F3ECE4] transition-colors cursor-pointer"
+                  >
+                    <Pencil className="w-3.5 h-3.5" />
+                    <span>تعديل / صورة</span>
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => setDeleteTarget(dish)}
+                    aria-label={`حذف ${dish.name}`}
+                    className="px-3 py-2 text-xs font-medium border border-[#F3C6C6] text-[#9B1C1C] rounded-lg hover:bg-[#FDF2F2] transition-colors cursor-pointer"
+                  >
+                    <Trash2 className="w-3.5 h-3.5" />
+                  </button>
+                </div>
+              </div>
+            </article>
+          ))}
+        </div>
+      )}
+
+      {/* Add / Edit Dish Modal */}
+      {modalOpen && (
+        <div
+          className="fixed inset-0 z-50 flex items-center justify-center p-4 bg-[#231417]/55 backdrop-blur-[2px]"
+          role="dialog"
+          aria-modal="true"
+          aria-label={editingDish ? 'تعديل طبق' : 'إضافة طبق جديد'}
+        >
+          <div className="bg-white border border-[#E5D9CC] rounded-xl max-w-lg w-full max-h-[90vh] overflow-y-auto shadow-2xl">
+            <div className="px-6 py-4 border-b border-[#E5D9CC] flex items-center justify-between">
+              <h2 className="font-display text-2xl font-bold text-[#231417]">
+                {editingDish ? 'تعديل بيانات الطبق' : 'إضافة طبق جديد'}
+              </h2>
+              <button
+                type="button"
+                onClick={() => setModalOpen(false)}
+                aria-label="إغلاق"
+                className="w-9 h-9 rounded-lg flex items-center justify-center text-[#685658] hover:bg-[#F3ECE4] cursor-pointer"
+              >
+                <X className="w-5 h-5" />
+              </button>
+            </div>
+
+            <form onSubmit={handleSaveDish} className="p-6 space-y-4">
+              {errorMsg && (
+                <div className="p-3 rounded-lg bg-[#FDF2F2] border border-[#F3C6C6] text-xs text-[#9B1C1C]">
+                  {errorMsg}
+                </div>
+              )}
+
+              <div className="space-y-1.5">
+                <label
+                  htmlFor="dishName"
+                  className="block text-xs font-medium text-[#231417]"
+                >
+                  اسم الطبق <span className="text-[#9B1C1C]">*</span>
+                </label>
+                <input
+                  id="dishName"
+                  type="text"
+                  required
+                  maxLength={120}
+                  value={name}
+                  onChange={(e) => setName(e.target.value)}
+                  placeholder="مثال: شخشوخة لحم"
+                  className="w-full px-3.5 py-2.5 text-sm bg-[#FBF8F4] border border-[#E5D9CC] rounded-lg focus:outline-none focus:border-[#5C111D]"
+                />
+              </div>
+
+              <div className="grid grid-cols-1 sm:grid-cols-2 gap-4">
+                <div className="space-y-1.5">
+                  <label
+                    htmlFor="dishPrice"
+                    className="block text-xs font-medium text-[#231417]"
+                  >
+                    السعر (دج) <span className="text-[#9B1C1C]">*</span>
+                  </label>
+                  <input
+                    id="dishPrice"
+                    type="number"
+                    required
+                    min={50}
+                    max={100000}
+                    step={50}
+                    dir="ltr"
+                    value={price}
+                    onChange={(e) => setPrice(e.target.value)}
+                    placeholder="700"
+                    className="w-full px-3.5 py-2.5 text-sm text-right bg-[#FBF8F4] border border-[#E5D9CC] rounded-lg tabular-nums focus:outline-none focus:border-[#5C111D]"
+                  />
+                </div>
+
+                <div className="space-y-1.5">
+                  <label
+                    htmlFor="dishCategory"
+                    className="block text-xs font-medium text-[#231417]"
+                  >
+                    التصنيف <span className="text-[#9B1C1C]">*</span>
+                  </label>
+                  <select
+                    id="dishCategory"
+                    value={category}
+                    onChange={(e) => setCategory(e.target.value)}
+                    className="w-full px-3.5 py-2.5 text-sm bg-[#FBF8F4] border border-[#E5D9CC] rounded-lg focus:outline-none focus:border-[#5C111D]"
+                  >
+                    {DISH_CATEGORIES.map((c) => (
+                      <option key={c} value={c}>
+                        {c}
+                      </option>
+                    ))}
+                  </select>
+                </div>
+              </div>
+
+              {/* Real Photo Upload Section */}
+              <div className="space-y-2.5 pt-2 border-t border-[#F0E6DB]">
+                <label className="block text-xs font-medium text-[#231417]">
+                  صورة حقيقية للطبق (اختياري)
+                </label>
+
+                <div className="flex flex-wrap items-center gap-3">
+                  <label className="inline-flex items-center gap-2 px-4 py-2 text-xs font-semibold border border-[#5C111D] text-[#5C111D] rounded-lg hover:bg-[#5C111D] hover:text-white transition-colors cursor-pointer">
+                    <ImagePlus className="w-4 h-4" />
+                    <span>
+                      {uploadingImage ? 'جاري رفع الصورة...' : 'رفع صورة من الجهاز'}
+                    </span>
+                    <input
+                      type="file"
+                      accept="image/*"
+                      disabled={uploadingImage}
+                      onChange={handleFileUpload}
+                      className="sr-only"
+                    />
+                  </label>
+
+                  {imageUrl && (
+                    <button
+                      type="button"
+                      onClick={() => setImageUrl('')}
+                      className="text-xs text-[#9B1C1C] hover:underline cursor-pointer"
+                    >
+                      إزالة الصورة
+                    </button>
+                  )}
+                </div>
+
+                <input
+                  type="url"
+                  dir="ltr"
+                  value={imageUrl}
+                  onChange={(e) => setImageUrl(e.target.value)}
+                  placeholder="https://... (أو ألصق رابط صورة مباشرة)"
+                  className="w-full px-3.5 py-2 text-xs text-right bg-[#FBF8F4] border border-[#E5D9CC] rounded-lg focus:outline-none focus:border-[#5C111D]"
+                />
+
+                {imageUrl && imageUrl.startsWith('https://') && (
+                  <div className="rounded-lg overflow-hidden border border-[#E5D9CC]">
+                    <DishImageFrame
+                      imageUrl={imageUrl}
+                      dishName={name || 'معاينة الطبق'}
+                      category={category}
+                      aspectClass="aspect-[16/9]"
+                    />
+                  </div>
+                )}
+              </div>
+
+              <div className="flex items-center gap-3 pt-3 border-t border-[#F0E6DB]">
+                <button
+                  type="submit"
+                  disabled={saving || uploadingImage}
+                  className="flex-1 py-2.5 px-4 bg-[#5C111D] text-white text-sm font-semibold rounded-lg hover:bg-[#420A13] disabled:opacity-60 transition-colors cursor-pointer"
+                >
+                  {saving
+                    ? 'جاري الحفظ...'
+                    : editingDish
+                    ? 'حفظ التعديلات'
+                    : 'إضافة الطبق'}
+                </button>
+                <button
+                  type="button"
+                  onClick={() => setModalOpen(false)}
+                  className="px-4 py-2.5 border border-[#E5D9CC] text-sm font-medium text-[#231417] rounded-lg hover:bg-[#F3ECE4] transition-colors cursor-pointer"
+                >
+                  إلغاء
+                </button>
+              </div>
+            </form>
+          </div>
+        </div>
+      )}
+
+      {/* Delete Confirmation Modal */}
+      {deleteTarget && (
+        <div
+          className="fixed inset-0 z-50 flex items-center justify-center p-4 bg-[#231417]/55 backdrop-blur-[2px]"
+          role="dialog"
+          aria-modal="true"
+          aria-label="تأكيد حذف الطبق"
+        >
+          <div className="bg-white border border-[#E5D9CC] rounded-xl max-w-sm w-full p-6 space-y-4 shadow-2xl">
+            <h2 className="font-display text-2xl font-bold text-[#231417]">
+              تأكيد حذف الطبق
+            </h2>
+            <p className="text-sm text-[#685658] leading-relaxed">
+              هل أنت متأكد من حذف طبق{' '}
+              <strong className="text-[#231417]">«{deleteTarget.name}»</strong> من
+              المكتبة الدائمة؟ لا يمكن التراجع عن هذا الإجراء.
+            </p>
+            <div className="flex items-center gap-2.5 pt-2">
+              <button
+                type="button"
+                disabled={deleting}
+                onClick={() => void handleConfirmDelete()}
+                className="flex-1 py-2.5 px-4 bg-[#9B1C1C] text-white text-xs font-semibold rounded-lg hover:bg-[#7A1414] disabled:opacity-60 cursor-pointer"
+              >
+                {deleting ? 'جاري الحذف...' : 'نعم، احذف الطبق'}
+              </button>
+              <button
+                type="button"
+                disabled={deleting}
+                onClick={() => setDeleteTarget(null)}
+                className="flex-1 py-2.5 px-4 border border-[#E5D9CC] text-xs font-medium text-[#231417] rounded-lg hover:bg-[#F3ECE4] cursor-pointer"
+              >
+                إلغاء
+              </button>
+            </div>
+          </div>
+        </div>
+      )}
+    </div>
+  );
+}

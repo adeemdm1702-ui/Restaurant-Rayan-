@@ -1,0 +1,352 @@
+rules_version = '2';
+
+service cloud.firestore {
+  match /databases/{database}/documents {
+
+    // Global Safety Net (Default Deny)
+    match /{document=**} {
+      allow read, write: if false;
+    }
+
+    // =========================================================================
+    // Global Hardened Primitives
+    // =========================================================================
+    function isSignedIn() {
+      return request.auth != null;
+    }
+
+    function isAdmin() {
+      return isSignedIn() && (
+        (request.auth.token.email == 'adeemdm1702@gmail.com' && request.auth.token.email_verified == true) ||
+        exists(/databases/$(database)/documents/admins/$(request.auth.uid))
+      );
+    }
+
+    function incoming() {
+      return request.resource.data;
+    }
+
+    function existing() {
+      return resource.data;
+    }
+
+    function isValidId(id) {
+      return id is string && id.size() >= 1 && id.size() <= 128 && id.matches('^[a-zA-Z0-9_\\-]+$');
+    }
+
+    function isValidDateKey(dateKey) {
+      return dateKey is string && dateKey.size() == 10 && dateKey.matches('^[0-9]{4}-[0-9]{2}-[0-9]{2}$');
+    }
+
+    // Algeria (Africa/Algiers) is fixed UTC+1 year-round (no DST)
+    function pad2(n) {
+      return n < 10 ? '0' + string(n) : string(n);
+    }
+
+    function todayAlgiersDateKey() {
+      let t = request.time + duration.value(1, 'h');
+      return string(t.year()) + '-' + pad2(t.month()) + '-' + pad2(t.day());
+    }
+
+    function isValidMunicipality(m) {
+      return m is string && m in [
+        'عنابة',
+        'البوني',
+        'الحجار',
+        'سيدي عمار',
+        'برحال',
+        'وادي العنب',
+        'الشرفة',
+        'سرايدي',
+        'عين الباردة',
+        'شطايبي',
+        'العلمة',
+        'التريعات'
+      ];
+    }
+
+    function isValidOrderStatus(s) {
+      return s is string && s in ['pending', 'confirmed', 'shipped', 'delivered', 'cancelled'];
+    }
+
+    // =========================================================================
+    // Entity Validation Blueprints (Anti-Update-Gap)
+    // =========================================================================
+
+    function isValidDish(data, dishId) {
+      return data.keys().hasAll(['id', 'name', 'price', 'category', 'imageUrl', 'sortOrder', 'createdAt', 'updatedAt']) &&
+        data.keys().hasOnly(['id', 'name', 'price', 'category', 'imageUrl', 'sortOrder', 'createdAt', 'updatedAt']) &&
+        data.id is string && data.id == dishId &&
+        data.name is string && data.name.size() >= 2 && data.name.size() <= 120 &&
+        data.price is int && data.price >= 50 && data.price <= 100000 &&
+        data.category is string && data.category.size() >= 2 && data.category.size() <= 80 &&
+        data.imageUrl is string && data.imageUrl.size() <= 2000 &&
+        (data.imageUrl == '' || data.imageUrl.matches('^https://.*')) &&
+        data.sortOrder is int && data.sortOrder >= 0 && data.sortOrder <= 10000 &&
+        data.createdAt is timestamp &&
+        data.updatedAt is timestamp;
+    }
+
+    function isValidDailyMenu(data, dateKey) {
+      return data.keys().hasAll(['dateKey', 'published', 'dishIds', 'items', 'createdAt', 'updatedAt']) &&
+        data.keys().hasOnly(['dateKey', 'published', 'dishIds', 'items', 'createdAt', 'updatedAt']) &&
+        data.dateKey is string && data.dateKey == dateKey &&
+        data.published is bool &&
+        data.dishIds is list && data.dishIds.size() <= 100 &&
+        (data.dishIds.size() == 0 || data.dishIds[0] is string) &&
+        data.items is map && data.items.size() <= 100 &&
+        data.createdAt is timestamp &&
+        data.updatedAt is timestamp;
+    }
+
+    function isValidOrderItemAt(items, idx, menuItems) {
+      return idx >= items.size() || (
+        items[idx] is map &&
+        items[idx].keys().hasAll(['dishId', 'name', 'unitPrice', 'quantity', 'lineTotal']) &&
+        items[idx].keys().hasOnly(['dishId', 'name', 'unitPrice', 'quantity', 'lineTotal']) &&
+        items[idx].dishId is string &&
+        items[idx].dishId.size() >= 1 && items[idx].dishId.size() <= 128 &&
+        items[idx].dishId in menuItems &&
+        menuItems[items[idx].dishId] is map &&
+        menuItems[items[idx].dishId].available == true &&
+        items[idx].name is string &&
+        items[idx].name == menuItems[items[idx].dishId].name &&
+        items[idx].unitPrice is int &&
+        items[idx].unitPrice == menuItems[items[idx].dishId].price &&
+        items[idx].quantity is int &&
+        items[idx].quantity >= 1 && items[idx].quantity <= 20 &&
+        items[idx].lineTotal is int &&
+        items[idx].lineTotal == items[idx].unitPrice * items[idx].quantity
+      );
+    }
+
+    function lineTotalAt(items, idx) {
+      return idx < items.size() ? items[idx].lineTotal : 0;
+    }
+
+    function computeOrderSubtotal(items) {
+      return lineTotalAt(items, 0) + lineTotalAt(items, 1) + lineTotalAt(items, 2) +
+        lineTotalAt(items, 3) + lineTotalAt(items, 4) + lineTotalAt(items, 5) +
+        lineTotalAt(items, 6) + lineTotalAt(items, 7) + lineTotalAt(items, 8) +
+        lineTotalAt(items, 9) + lineTotalAt(items, 10) + lineTotalAt(items, 11) +
+        lineTotalAt(items, 12) + lineTotalAt(items, 13) + lineTotalAt(items, 14);
+    }
+
+    function allOrderItemsValidAgainstMenu(items, menuItems) {
+      return items is list && items.size() >= 1 && items.size() <= 15 &&
+        isValidOrderItemAt(items, 0, menuItems) &&
+        isValidOrderItemAt(items, 1, menuItems) &&
+        isValidOrderItemAt(items, 2, menuItems) &&
+        isValidOrderItemAt(items, 3, menuItems) &&
+        isValidOrderItemAt(items, 4, menuItems) &&
+        isValidOrderItemAt(items, 5, menuItems) &&
+        isValidOrderItemAt(items, 6, menuItems) &&
+        isValidOrderItemAt(items, 7, menuItems) &&
+        isValidOrderItemAt(items, 8, menuItems) &&
+        isValidOrderItemAt(items, 9, menuItems) &&
+        isValidOrderItemAt(items, 10, menuItems) &&
+        isValidOrderItemAt(items, 11, menuItems) &&
+        isValidOrderItemAt(items, 12, menuItems) &&
+        isValidOrderItemAt(items, 13, menuItems) &&
+        isValidOrderItemAt(items, 14, menuItems);
+    }
+
+    function isValidOrderShape(data) {
+      return data.keys().hasAll([
+          'orderNumber', 'trackingKey', 'menuDate', 'customerName', 'phone',
+          'municipality', 'address', 'notes', 'items', 'subtotal',
+          'deliveryFee', 'total', 'paymentMethod', 'status', 'createdAt', 'updatedAt'
+        ]) &&
+        data.keys().hasOnly([
+          'orderNumber', 'trackingKey', 'menuDate', 'customerName', 'phone',
+          'municipality', 'address', 'notes', 'items', 'subtotal',
+          'deliveryFee', 'total', 'paymentMethod', 'status', 'createdAt', 'updatedAt'
+        ]) &&
+        data.orderNumber is string && data.orderNumber.size() >= 6 && data.orderNumber.size() <= 32 &&
+        data.orderNumber.matches('^RYN-[0-9]{6}-[0-9]{4}$') &&
+        isValidId(data.trackingKey) && data.trackingKey.size() >= 20 &&
+        isValidDateKey(data.menuDate) &&
+        data.customerName is string && data.customerName.size() >= 2 && data.customerName.size() <= 120 &&
+        data.phone is string && data.phone.size() >= 8 && data.phone.size() <= 20 &&
+        data.phone.matches('^[0-9+\\-\\s]{8,20}$') &&
+        isValidMunicipality(data.municipality) &&
+        data.address is string && data.address.size() >= 4 && data.address.size() <= 300 &&
+        data.notes is string && data.notes.size() <= 500 &&
+        data.items is list && data.items.size() >= 1 && data.items.size() <= 15 &&
+        data.subtotal is int && data.subtotal > 0 && data.subtotal <= 5000000 &&
+        data.deliveryFee is int && data.deliveryFee == 300 &&
+        data.total is int && data.total == data.subtotal + 300 &&
+        data.paymentMethod == 'cash_on_delivery' &&
+        isValidOrderStatus(data.status) &&
+        data.createdAt is timestamp &&
+        data.updatedAt is timestamp;
+    }
+
+    function isValidOrderVerifiedAgainstMenu(data) {
+      let menuPath = /databases/$(database)/documents/dailyMenus/$(data.menuDate);
+      let menuDoc = get(menuPath);
+      return data.menuDate == todayAlgiersDateKey() &&
+        exists(menuPath) &&
+        menuDoc.data.published == true &&
+        allOrderItemsValidAgainstMenu(data.items, menuDoc.data.items) &&
+        data.subtotal == computeOrderSubtotal(data.items) &&
+        data.total == data.subtotal + 300;
+    }
+
+    function isValidTrackingItemAt(itemsSummary, idx) {
+      return idx >= itemsSummary.size() || (
+        itemsSummary[idx] is map &&
+        itemsSummary[idx].keys().hasAll(['name', 'quantity', 'lineTotal']) &&
+        itemsSummary[idx].keys().hasOnly(['name', 'quantity', 'lineTotal']) &&
+        itemsSummary[idx].name is string && itemsSummary[idx].name.size() >= 1 && itemsSummary[idx].name.size() <= 120 &&
+        itemsSummary[idx].quantity is int && itemsSummary[idx].quantity >= 1 && itemsSummary[idx].quantity <= 20 &&
+        itemsSummary[idx].lineTotal is int && itemsSummary[idx].lineTotal > 0 && itemsSummary[idx].lineTotal <= 2000000
+      );
+    }
+
+    function allTrackingItemsValid(itemsSummary) {
+      return itemsSummary is list && itemsSummary.size() >= 1 && itemsSummary.size() <= 15 &&
+        isValidTrackingItemAt(itemsSummary, 0) &&
+        isValidTrackingItemAt(itemsSummary, 1) &&
+        isValidTrackingItemAt(itemsSummary, 2) &&
+        isValidTrackingItemAt(itemsSummary, 3) &&
+        isValidTrackingItemAt(itemsSummary, 4) &&
+        isValidTrackingItemAt(itemsSummary, 5) &&
+        isValidTrackingItemAt(itemsSummary, 6) &&
+        isValidTrackingItemAt(itemsSummary, 7) &&
+        isValidTrackingItemAt(itemsSummary, 8) &&
+        isValidTrackingItemAt(itemsSummary, 9) &&
+        isValidTrackingItemAt(itemsSummary, 10) &&
+        isValidTrackingItemAt(itemsSummary, 11) &&
+        isValidTrackingItemAt(itemsSummary, 12) &&
+        isValidTrackingItemAt(itemsSummary, 13) &&
+        isValidTrackingItemAt(itemsSummary, 14);
+    }
+
+    function isValidOrderTrackingShape(data) {
+      return data.keys().hasAll([
+          'orderId', 'orderNumber', 'status', 'municipality', 'itemCount',
+          'itemsSummary', 'subtotal', 'deliveryFee', 'total', 'paymentMethod',
+          'createdAt', 'updatedAt'
+        ]) &&
+        data.keys().hasOnly([
+          'orderId', 'orderNumber', 'status', 'municipality', 'itemCount',
+          'itemsSummary', 'subtotal', 'deliveryFee', 'total', 'paymentMethod',
+          'createdAt', 'updatedAt'
+        ]) &&
+        isValidId(data.orderId) &&
+        data.orderNumber is string && data.orderNumber.matches('^RYN-[0-9]{6}-[0-9]{4}$') &&
+        isValidOrderStatus(data.status) &&
+        isValidMunicipality(data.municipality) &&
+        data.itemCount is int && data.itemCount >= 1 && data.itemCount <= 300 &&
+        allTrackingItemsValid(data.itemsSummary) &&
+        data.subtotal is int && data.subtotal > 0 &&
+        data.deliveryFee == 300 &&
+        data.total == data.subtotal + 300 &&
+        data.paymentMethod == 'cash_on_delivery' &&
+        data.createdAt is timestamp &&
+        data.updatedAt is timestamp;
+    }
+
+    // =========================================================================
+    // Collection Rules
+    // =========================================================================
+
+    // 1. Permanent Dish Library (Public Read, Admin Write Only)
+    match /dishes/{dishId} {
+      allow get: if isValidId(dishId);
+      allow list: if true;
+      allow create: if isAdmin() && isValidId(dishId) &&
+        isValidDish(incoming(), dishId) &&
+        incoming().createdAt == request.time &&
+        incoming().updatedAt == request.time;
+      allow update: if isAdmin() && isValidId(dishId) &&
+        isValidDish(incoming(), dishId) &&
+        incoming().diff(existing()).affectedKeys().hasOnly(['name', 'price', 'category', 'imageUrl', 'sortOrder', 'updatedAt']) &&
+        incoming().id == existing().id &&
+        incoming().createdAt == existing().createdAt &&
+        incoming().updatedAt == request.time;
+      allow delete: if isAdmin() && isValidId(dishId);
+    }
+
+    // 2. Daily Menus & Historical Archive (Public Get by Date, Admin List & Write)
+    match /dailyMenus/{dateKey} {
+      allow get: if isValidDateKey(dateKey);
+      allow list: if isAdmin();
+      allow create: if isAdmin() && isValidDateKey(dateKey) &&
+        isValidDailyMenu(incoming(), dateKey) &&
+        incoming().createdAt == request.time &&
+        incoming().updatedAt == request.time;
+      allow update: if isAdmin() && isValidDateKey(dateKey) &&
+        isValidDailyMenu(incoming(), dateKey) &&
+        incoming().diff(existing()).affectedKeys().hasOnly(['published', 'dishIds', 'items', 'updatedAt']) &&
+        incoming().dateKey == existing().dateKey &&
+        incoming().createdAt == existing().createdAt &&
+        incoming().updatedAt == request.time;
+      allow delete: if isAdmin() && isValidDateKey(dateKey);
+    }
+
+    // 3. Orders (Contains PII -> Strict Admin Read Only; Server-Validated Customer Create)
+    match /orders/{orderId} {
+      allow get: if isAdmin() && isValidId(orderId);
+      allow list: if isAdmin();
+
+      // Customer creates order without account; server enforces today's published menu, prices, deliveryFee=300, total, and atomic tracking doc
+      allow create: if isValidId(orderId) &&
+        isValidOrderShape(incoming()) &&
+        incoming().status == 'pending' &&
+        incoming().createdAt == request.time &&
+        incoming().updatedAt == request.time &&
+        isValidOrderVerifiedAgainstMenu(incoming()) &&
+        existsAfter(/databases/$(database)/documents/orderTracking/$(incoming().trackingKey));
+
+      // Admin updates order status only (immutable fields preserved)
+      allow update: if isAdmin() && isValidId(orderId) &&
+        isValidOrderShape(incoming()) &&
+        incoming().diff(existing()).affectedKeys().hasOnly(['status', 'updatedAt']) &&
+        incoming().createdAt == existing().createdAt &&
+        incoming().updatedAt == request.time;
+
+      allow delete: if false;
+    }
+
+    // 4. Order Tracking (Zero PII -> Exact Key Get Only, No Public List, Atomic Create with Order)
+    match /orderTracking/{trackingKey} {
+      allow get: if isValidId(trackingKey) && trackingKey.size() >= 20;
+      allow list: if isAdmin();
+
+      allow create: if isValidId(trackingKey) && trackingKey.size() >= 20 &&
+        isValidOrderTrackingShape(incoming()) &&
+        incoming().status == 'pending' &&
+        incoming().createdAt == request.time &&
+        incoming().updatedAt == request.time &&
+        existsAfter(/databases/$(database)/documents/orders/$(incoming().orderId)) &&
+        getAfter(/databases/$(database)/documents/orders/$(incoming().orderId)).data.trackingKey == trackingKey &&
+        getAfter(/databases/$(database)/documents/orders/$(incoming().orderId)).data.orderNumber == incoming().orderNumber &&
+        getAfter(/databases/$(database)/documents/orders/$(incoming().orderId)).data.municipality == incoming().municipality &&
+        getAfter(/databases/$(database)/documents/orders/$(incoming().orderId)).data.subtotal == incoming().subtotal &&
+        getAfter(/databases/$(database)/documents/orders/$(incoming().orderId)).data.total == incoming().total;
+
+      allow update: if isAdmin() && isValidId(trackingKey) &&
+        isValidOrderTrackingShape(incoming()) &&
+        incoming().diff(existing()).affectedKeys().hasOnly(['status', 'updatedAt']) &&
+        incoming().createdAt == existing().createdAt &&
+        incoming().updatedAt == request.time;
+
+      allow delete: if false;
+    }
+
+    // 5. Admins Registry (Admin Read Only, No Client Escalation)
+    match /admins/{uid} {
+      allow get: if isAdmin() && isValidId(uid);
+      allow list: if isAdmin();
+      allow write: if false;
+    }
+
+    // 6. Startup Connectivity Check Document (Non-sensitive read)
+    match /test/connection {
+      allow get: if true;
+      allow write: if false;
+    }
+  }
+}
